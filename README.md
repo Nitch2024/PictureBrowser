@@ -1,0 +1,61 @@
+# Picture Browser
+
+Picture Browser is an experimental, lightweight image viewer and file browser inspired by ACDSee and XnView. It can't compete with those apps on features, but it's free, open source, and does everything I need for everyday browsing, quick edits, and batch conversion.
+
+It's written in Rust with egui and built around Windows Explorer integration.
+
+![Picture Browser screenshot](capture.png)
+
+## Features
+
+### Browse and organize
+
+- Navigate drives and folders with a folder tree, editable path box, and shortcuts to common folders.
+- Choose thumbnails, large icons, small icons, list, or details. Customize thumbnail size, labels, colors, and borders, or move the preview pane to the left, middle, or right.
+- Sort by name, extension, size, type, date, image properties, or description. Choose which columns to show, filter out non-image files, and toggle hidden files.
+- Inspect image dimensions, file size, and dates, including EXIF capture dates when available. Refresh the folder or rebuild thumbnails on demand.
+- Rename files in place, create folders, copy and move files, cut and paste through the Windows clipboard, edit folder-local file descriptions, and delete files with optional Recycle Bin use.
+- Drag files in from Explorer or out to other applications, open files in their default application, and print images through Windows.
+
+### View and edit
+
+- Open images from the browser, a file dialog, Explorer, or the command line. Choose whether files opened from Explorer reuse an existing window or open a new one.
+- Step through images in a selection or folder. View at actual size, fit to the window, zoom and pan, or switch to full screen.
+- Play animated GIF and WebP images and navigate pages when an image supplies them.
+- Copy the displayed image to the clipboard. Rotate it 90° in either direction, flip horizontally or vertically, crop a selected area, resize with optional aspect-ratio locking, or adjust brightness, contrast, gamma, and saturation.
+- Undo edits or save them in place. If the source format is read-only, saving opens a Save As dialog. The viewer prompts about unsaved changes when leaving an edited image.
+
+### Batch convert
+
+- Select images in the browser and open **Tools > Batch Convert**.
+- Apply an ordered set of rotate, flip, crop, resize, and color adjustments. Preview the result before converting.
+- Save beside the originals or in a different folder. Use a filename pattern with `{Filename}` and `#` for numbering, choose whether to rename, overwrite, or skip existing files, and optionally preserve the original timestamps.
+- Monitor progress, cancel the remaining work, and review any per-file errors.
+
+### Formats
+
+- **Viewing:** JPEG, PNG, GIF, BMP, TIFF, Targa, ICO, PNM, WebP, DDS, Radiance HDR, QOI, AVIF, JPEG XL, and SVG. HEIC/HEIF, PCX, and PSD depend on Windows codec support.
+- **Batch output:** JPEG with adjustable quality, PNG, BMP, TIFF, lossless WebP, Targa, and GIF. You can also keep the original format when it has a supported encoder.
+
+### Preferences and shortcuts
+
+The Options dialog controls browser layout, thumbnail appearance, viewer startup and zoom behavior, window placement, file operations, and tooltips. Preferences persist between sessions. Use **Help > Keyboard** for the in-app shortcut list.
+
+## Build and run on Windows
+
+Install the Rust toolchain and the Microsoft C++ Build Tools with the **Desktop development with C++** workload. From the project folder, run:
+
+```powershell
+cargo build --locked --release
+.\target\release\picture-browser.exe
+```
+
+You can also pass an image path directly:
+
+```powershell
+.\target\release\picture-browser.exe "C:\Pictures\example.jpg"
+```
+
+## License
+
+Picture Browser is released under the [MIT License](LICENSE).
