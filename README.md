@@ -48,6 +48,10 @@ It's written in Rust with egui and built around Windows Explorer integration.
 
 The Options dialog controls browser layout, thumbnail appearance, viewer startup and zoom behavior, window placement, file operations, and tooltips. Preferences persist between sessions. Use **Help > Keyboard** for the in-app shortcut list.
 
+## Download
+
+Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.0/PictureBrowser.exe) for 64-bit Windows (27.5 MB).
+
 ## Build and run on Windows
 
 Install the Rust toolchain and the Microsoft C++ Build Tools with the **Desktop development with C++** workload. From the project folder, run:
