@@ -25,9 +25,7 @@ It's written in Rust with egui and built around Windows Explorer integration.
 - Copy the displayed image to the clipboard. Rotate it 90° in either direction, flip horizontally or vertically, crop a selected area, resize with optional aspect-ratio locking, or adjust brightness, contrast, gamma, and saturation.
 - Undo edits or save them in place. If the source format is read-only, saving opens a Save As dialog. The viewer prompts about unsaved changes when leaving an edited image.
 
-### PDF viewer preview
-
-PDF support is available in the local development build. The GitHub v0.1.0 release is the image viewer.
+### View PDFs
 
 - Open a read-only PDF from the file list, **File > Open**, or the command line.
 - Use the toolbar to jump to a page, choose single or double pages, toggle continuous scrolling, and fit pages to the window. Layout and scrolling preferences persist between sessions.
@@ -59,7 +57,7 @@ cargo build --locked --release
 cargo run --locked --release
 ```
 
-The local development build produces `target\release\PictureBrowser.exe`. The v0.1.0 release file is named `picture-browser.exe`.
+The release build produces `target\release\PictureBrowser.exe`.
 
 You can also pass an image path directly:
 

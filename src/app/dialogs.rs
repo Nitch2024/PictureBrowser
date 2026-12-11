@@ -10,13 +10,24 @@ impl App {
             block_rest(ctx);
         }
         if matches!(self.dialog, Dialog::Options(_)) {
-            let (close, apply) = self.options_window(ctx);
+            let (close, apply, association) = self.options_window(ctx);
             if let Some(s) = apply {
                 self.apply_options(s);
             }
             if close {
                 self.dialog = Dialog::None;
                 ctx.data_mut(|d| d.remove::<Vec2>(egui::Id::new(("dialog-moved", "Options"))));
+            }
+            if let Some(result) = association {
+                self.dialog = Dialog::Message(match result {
+                    Ok(count) => format!(
+                        "Successfully registered {count} image {}.\n\n\
+                         To change the default app for a type, open Windows Settings > \
+                         Default apps (or right-click a file > Open with > Choose another app).",
+                        if count == 1 { "type" } else { "types" }
+                    ),
+                    Err(err) => format!("Registration failed:\n{err}"),
+                });
             }
             return;
         }

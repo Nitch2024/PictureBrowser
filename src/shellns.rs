@@ -297,3 +297,25 @@ mod tests {
         }
     }
 }
+
+#[cfg(windows)]
+pub fn cloak_window(hwnd: isize, cloak: bool) -> bool {
+    use windows::Win32::Foundation::{BOOL, HWND};
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
+
+    let value = BOOL::from(cloak);
+    unsafe {
+        DwmSetWindowAttribute(
+            HWND(hwnd as *mut _),
+            DWMWA_CLOAK,
+            std::ptr::from_ref(&value).cast(),
+            size_of::<BOOL>() as u32,
+        )
+        .is_ok()
+    }
+}
+
+#[cfg(not(windows))]
+pub fn cloak_window(_hwnd: isize, _cloak: bool) -> bool {
+    false
+}

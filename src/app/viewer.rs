@@ -20,23 +20,7 @@ impl App {
         }
         let tex = self.current_image().map(|img| img.frames[self.frame % img.frames.len()].0.id());
 
-        if !self.fullscreen {
-            if self.settings.viewer_menu {
-                egui::TopBottomPanel::top("vmenu").frame(egui::Frame::new().fill(FACE).inner_margin(egui::Margin::symmetric(2, 1))).show(ctx, |ui| {
-                    bar_background(ui);
-                    egui::menu::bar(ui, |ui| {
-                        menu_look(ui, false);
-                        self.viewer_menu(ui, ctx, avail_guess);
-                    });
-                });
-            }
-            if self.settings.viewer_toolbar {
-                egui::TopBottomPanel::top("vtool").frame(egui::Frame::new().fill(FACE).inner_margin(egui::Margin::symmetric(3, 2))).show(ctx, |ui| self.viewer_toolbar(ui, avail_guess));
-            }
-            if self.settings.viewer_status {
-                egui::TopBottomPanel::bottom("vstatus").frame(egui::Frame::new().fill(FACE).inner_margin(egui::Margin::symmetric(2, 2))).show(ctx, |ui| self.viewer_status(ui, avail_guess));
-            }
-        }
+        self.viewer_chrome(ctx, avail_guess);
         let bg = if self.fullscreen { Color32::BLACK } else { FACE };
         let text_color = if self.fullscreen { Color32::WHITE } else { INK };
         egui::CentralPanel::default().frame(egui::Frame::new().fill(bg)).show(ctx, |ui| {
@@ -231,7 +215,28 @@ impl App {
         }
     }
 
+    pub(super) fn viewer_chrome(&mut self, ctx: &egui::Context, avail_guess: Vec2) {
+        if !self.fullscreen {
+            if self.settings.viewer_menu {
+                egui::TopBottomPanel::top("vmenu").frame(egui::Frame::new().fill(FACE).inner_margin(egui::Margin::symmetric(2, 1))).show(ctx, |ui| {
+                    bar_background(ui);
+                    egui::menu::bar(ui, |ui| {
+                        menu_look(ui, false);
+                        self.viewer_menu(ui, ctx, avail_guess);
+                    });
+                });
+            }
+            if self.settings.viewer_toolbar {
+                egui::TopBottomPanel::top("vtool").frame(egui::Frame::new().fill(FACE).inner_margin(egui::Margin::symmetric(3, 2))).show(ctx, |ui| self.viewer_toolbar(ui, avail_guess));
+            }
+            if self.settings.viewer_status {
+                egui::TopBottomPanel::bottom("vstatus").frame(egui::Frame::new().fill(FACE).inner_margin(egui::Margin::symmetric(2, 2))).show(ctx, |ui| self.viewer_status(ui, avail_guess));
+            }
+        }
+    }
+
     fn viewer_menu(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, avail: Vec2) {
+        if self.mode == Mode::Pdf { self.pdf_menu(ui, ctx); return; }
         let item = |ui: &mut egui::Ui, text: &str, key: &str| ui.add(egui::Button::new(text).shortcut_text(key)).clicked();
         let has_image = self.images.get(self.current).is_some();
         classic_menu(ui, "File", |ui| {
@@ -315,6 +320,7 @@ impl App {
     }
 
     fn viewer_toolbar(&mut self, ui: &mut egui::Ui, avail: Vec2) {
+        if self.mode == Mode::Pdf { self.pdf_toolbar(ui); return; }
         bar_background(ui);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -354,6 +360,7 @@ impl App {
     }
 
     fn viewer_status(&mut self, ui: &mut egui::Ui, avail: Vec2) {
+        if self.mode == Mode::Pdf { self.pdf_status(ui); return; }
         let full = self.settings.full_path;
         let mut name = self.images.get(self.current).map(|p| if full { p.display().to_string() } else { files::display_name(p) }).unwrap_or_default();
         if self.edit.as_ref().is_some_and(|e| e.modified && self.images.get(self.current) == Some(&e.path)) {

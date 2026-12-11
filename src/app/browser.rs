@@ -374,7 +374,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             if tool_button(ui, "⬆", "Up One Level", "Change into the parent folder (Backspace)", false) { self.go_up(); }
-            if tool_button(ui, "🖼", "View", "View the selected images in full size (Enter)", false) {
+            if tool_button(ui, "🖼", "View", "View the selected image or PDF (Enter)", false) {
                 if let Some(i) = self.focus { self.activate(i); }
             }
             tool_separator(ui);
@@ -626,7 +626,7 @@ impl App {
         }
         resp.context_menu(|ui| {
             let e = self.entries[i].clone();
-            if ui.button(if e.is_dir { "Open" } else if e.format.is_some() { "View" } else { "Open" }).clicked() {
+            if ui.button(if e.is_dir { "Open" } else if e.format.is_some() || pdf::is_pdf(&e.path) { "View" } else { "Open" }).clicked() {
                 self.activate(i);
                 ui.close_menu();
             }

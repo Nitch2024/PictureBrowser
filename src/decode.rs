@@ -26,28 +26,31 @@ pub enum Format {
 }
 
 impl Format {
+    pub const EXTENSIONS: &[(&str, Format)] = &[
+        ("jpg jpeg jpe jfif", Format::Jpeg),
+        ("gif", Format::Gif),
+        ("bmp dib rle", Format::Bmp),
+        ("tga targa", Format::Tga),
+        ("pcx", Format::Pcx),
+        ("tif tiff", Format::Tiff),
+        ("png", Format::Png),
+        ("ico cur", Format::Ico),
+        ("pbm pgm ppm pnm pam", Format::Pnm),
+        ("psd", Format::Psd),
+        ("dds", Format::Dds),
+        ("hdr", Format::Hdr),
+        ("qoi", Format::Qoi),
+        ("webp", Format::Webp),
+        ("avif", Format::Avif),
+        ("jxl", Format::Jxl),
+        ("heic heif hif", Format::Heic),
+        ("svg svgz", Format::Svg),
+    ];
+
     pub fn from_path(path: &Path) -> Option<Format> {
-        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-        Some(match ext.as_str() {
-            "jpg" | "jpeg" | "jpe" | "jfif" => Format::Jpeg,
-            "gif" => Format::Gif,
-            "bmp" | "dib" | "rle" => Format::Bmp,
-            "tga" | "targa" => Format::Tga,
-            "pcx" => Format::Pcx,
-            "tif" | "tiff" => Format::Tiff,
-            "png" => Format::Png,
-            "ico" | "cur" => Format::Ico,
-            "pbm" | "pgm" | "ppm" | "pnm" | "pam" => Format::Pnm,
-            "psd" => Format::Psd,
-            "dds" => Format::Dds,
-            "hdr" => Format::Hdr,
-            "qoi" => Format::Qoi,
-            "webp" => Format::Webp,
-            "avif" => Format::Avif,
-            "jxl" => Format::Jxl,
-            "heic" | "heif" | "hif" => Format::Heic,
-            "svg" | "svgz" => Format::Svg,
-            _ => return None,
+        let extension = path.extension()?.to_str()?;
+        Self::EXTENSIONS.iter().find_map(|(extensions, format)| {
+            extensions.split_whitespace().any(|ext| ext.eq_ignore_ascii_case(extension)).then_some(*format)
         })
     }
 

@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
 mod app;
 mod avif;
@@ -13,6 +13,9 @@ mod shellns;
 mod wic;
 
 use std::path::PathBuf;
+
+const DEFAULT_WINDOW_SIZE: [f32; 2] = [960.0, 600.0];
+const MIN_WINDOW_SIZE: [f32; 2] = [480.0, 320.0];
 
 fn main() -> eframe::Result<()> {
     let mut screenshot: Option<PathBuf> = None;
@@ -43,7 +46,7 @@ fn main() -> eframe::Result<()> {
         }
     }
 
-    let mut viewport = egui::ViewportBuilder::default().with_inner_size([960.0, 600.0]).with_min_inner_size([480.0, 320.0]).with_title("Picture Browser");
+    let mut viewport = egui::ViewportBuilder::default().with_inner_size(DEFAULT_WINDOW_SIZE).with_min_inner_size(MIN_WINDOW_SIZE).with_title("Picture Browser");
     if let Some(icon) = shellns::library_icon("shell32.dll", 51586, 64) {
         let (width, height) = icon.dimensions();
         viewport = viewport.with_icon(egui::IconData { rgba: icon.into_raw(), width, height });
@@ -55,7 +58,13 @@ fn main() -> eframe::Result<()> {
             viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
         }
     }
-    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    let mut options = eframe::NativeOptions {
+        viewport,
+        #[cfg(windows)]
+        renderer: eframe::Renderer::Wgpu,
+        persist_window: screenshot.is_none(),
+        ..Default::default()
+    };
     if screenshot.is_some() {
         options.persistence_path = Some(std::env::temp_dir().join("picture-browser-check.ron"));
     }
@@ -66,5 +75,25 @@ fn main() -> eframe::Result<()> {
             b.with_activate_ignoring_other_apps(false);
         }));
     }
-    eframe::run_native("Picture Browser", options, Box::new(move |cc| Ok(Box::new(app::App::new(cc, start, screenshot)))))
+    let restore_maximized = std::rc::Rc::new(std::cell::Cell::new(false));
+    {
+        let restore_maximized = restore_maximized.clone();
+        options.window_builder = Some(Box::new(move |mut viewport| {
+            if viewport.inner_size.is_some_and(|size| {
+                !size.x.is_finite() || !size.y.is_finite()
+                    || size.x < MIN_WINDOW_SIZE[0] || size.y < MIN_WINDOW_SIZE[1]
+            }) {
+                viewport = viewport.with_inner_size(DEFAULT_WINDOW_SIZE).with_maximized(false).with_fullscreen(false);
+                viewport.position = None;
+            }
+            if cfg!(windows) {
+                restore_maximized.set(viewport.maximized.unwrap_or(false));
+                viewport = viewport.with_maximized(false).with_fullscreen(false);
+            }
+            viewport
+        }));
+    }
+    eframe::run_native("Picture Browser", options, Box::new(move |cc| {
+        Ok(Box::new(app::App::new(cc, start, screenshot, restore_maximized.get())))
+    }))
 }

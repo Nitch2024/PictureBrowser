@@ -266,7 +266,7 @@ pub(super) fn classic_button(ui: &mut egui::Ui, r: Rect, text: &str, default: bo
 
 impl App {
     pub(super) fn open_options(&mut self) {
-        let from_viewer = self.mode == Mode::Viewer;
+        let from_viewer = self.mode != Mode::Browser;
         self.dialog = Dialog::Options(OptionsState { draft: Box::new(self.settings.clone()), tab: 0, from_viewer });
     }
 
@@ -284,12 +284,13 @@ impl App {
         }
     }
 
-    pub(super) fn options_window(&mut self, ctx: &egui::Context) -> (bool, Option<Settings>) {
-        let Dialog::Options(state) = &mut self.dialog else { return (false, None) };
+    pub(super) fn options_window(&mut self, ctx: &egui::Context) -> (bool, Option<Settings>, Option<Result<usize, String>>) {
+        let Dialog::Options(state) = &mut self.dialog else { return (false, None, None) };
         let pages: Vec<usize> = if state.from_viewer { (3..6).collect() } else { (0..6).collect() };
         state.tab = state.tab.min(pages.len() - 1);
         let mut close = false;
         let mut apply = None;
+        let mut association_result: Option<Result<usize, String>> = None;
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let size = Vec2::new(PAGE_W + 16.0, PAGE_H + 64.0);
         classic_window(ctx, "Options", size, |ui, closed| {
@@ -362,7 +363,10 @@ impl App {
                 4 => filing_page(&mut page, s),
                 _ => {
                     if misc_page(&mut page, s) {
-                        let _ = crate::shell::verb(std::ffi::OsStr::new("ms-settings:defaultapps"), "open");
+                        // The Options window closes so the result dialog can take
+                        // focus; a popup over it would be buried and easy to miss.
+                        association_result = Some(crate::shell::set_file_associations());
+                        close = true;
                     }
                 }
             }
@@ -382,7 +386,7 @@ impl App {
             }
             ui.allocate_rect(Rect::from_min_max(top, Pos2::new(right + 6.0, by + 29.0)), Sense::hover());
         });
-        (close, apply)
+        (close, apply, association_result)
     }
 }
 
@@ -472,6 +476,7 @@ fn viewer_page(p: &mut Page, s: &mut Settings) {
     p.check(168.0, 14.0, 100.0, 12.0, "A&lways on top", &mut s.always_on_top);
     p.check(168.0, 28.0, 100.0, 12.0, "&Full-screen", &mut s.start_full_screen);
     p.check(168.0, 42.0, 118.0, 12.0, "&Hide mouse cursor in full-screen", &mut s.hide_cursor_full);
+    p.check(168.0, 60.0, 120.0, 12.0, "Show gaps between pages (PDF)", &mut s.pdf_show_gaps);
     p.group(12.0, 75.0, 131.0, 62.0, "&Auto window size");
     p.check(21.0, 86.0, 118.0, 11.0, "Change &window size to fit image", &mut s.auto_size_window);
     p.check(21.0, 104.0, 118.0, 10.0, "&Center window when auto-sizing", &mut s.center_window);

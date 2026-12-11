@@ -173,3 +173,7 @@ pub fn set_clipboard_files(_paths: &[PathBuf], _cut: bool) -> Result<(), String>
 pub fn clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
     None
 }
+
+pub fn set_file_associations() -> Result<usize, String> {
+    Err("File association changes are disabled in this build.".into())
+}

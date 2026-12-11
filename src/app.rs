@@ -5,6 +5,8 @@ mod browser;
 mod dialogs;
 mod edit;
 mod options;
+mod pdf;
+mod pdf_text;
 mod skin;
 mod tree;
 mod viewer;
@@ -76,6 +78,7 @@ fn bar_background(ui: &egui::Ui) {
 enum Mode {
     Browser,
     Viewer,
+    Pdf,
 }
 
 enum Slot {
@@ -128,6 +131,7 @@ enum Dialog {
 pub struct App {
     settings: Settings,
     mode: Mode,
+    pdf: Option<pdf::PdfView>,
     folder: PathBuf,
     path_text: String,
     entries: Vec<Entry>,
@@ -171,13 +175,13 @@ pub struct App {
     screenshot: Option<PathBuf>,
     frames_drawn: u32,
     shot_requested: bool,
-    style_set: bool,
     paste_seen: bool,
     renaming: Option<InlineRename>,
     columns_fitted: u64,
     handed: Option<std::sync::mpsc::Receiver<PathBuf>>,
     startup_mode: std::sync::Arc<std::sync::atomic::AtomicU8>,
-    focus_frames: u8,
+    startup_cloaked: bool,
+    restore_maximized: bool,
     icon_set: bool,
     edit: Option<edit::Edit>,
     crop_mode: bool,
@@ -197,7 +201,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>, screenshot: Option<PathBuf>) -> App {
+    pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>, screenshot: Option<PathBuf>, restore_maximized: bool) -> App {
         let mut settings: Settings = cc.storage.and_then(|s| eframe::get_value(s, SETTINGS_KEY)).unwrap_or_default();
         if settings.startup_files == 1 {
             settings.startup_files = 0;
@@ -216,16 +220,19 @@ impl App {
                         "system_icons" => settings.system_icons = on,
                         "column_autowidth" => settings.column_autowidth = on,
                         "gridlines" => settings.gridlines = on,
+                        "pdf_show_gaps" => settings.pdf_show_gaps = on,
                         "full_row_select" => settings.full_row_select = on,
                         _ => {}
                     }
                 }
             }
         }
+        Self::apply_style(&cc.egui_ctx);
         let loader = Loader::new(&cc.egui_ctx);
         let mut app = App {
             settings,
             mode: Mode::Browser,
+            pdf: None,
             folder: PathBuf::new(),
             path_text: String::new(),
             entries: Vec::new(),
@@ -250,7 +257,8 @@ impl App {
             columns_fitted: 0,
             handed: None,
             startup_mode: Default::default(),
-            focus_frames: if screenshot.is_some() { 0 } else { 3 },
+            startup_cloaked: false,
+            restore_maximized,
             icon_set: false,
             edit: None,
             crop_mode: false,
@@ -291,7 +299,6 @@ impl App {
             screenshot,
             frames_drawn: 0,
             shot_requested: false,
-            style_set: false,
         };
         let start_file = start.as_ref().filter(|p| p.is_file()).cloned();
         let folder = match &start {
@@ -405,7 +412,7 @@ impl App {
         let e = self.entries[i].clone();
         if e.is_dir {
             self.open_folder(e.path);
-        } else if e.format.is_some() {
+        } else if e.format.is_some() || pdf::is_pdf(&e.path) {
             self.open_viewer_at(&e.path);
         } else {
             open_with_shell(&e.path);
@@ -452,10 +459,18 @@ impl App {
         self.open_viewer_at(&path);
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        self.focus_frames = 2;
     }
 
     fn open_viewer_at(&mut self, path: &Path) {
+        if pdf::is_pdf(path) {
+            if !self.leaving_edit(edit::Leave::Browser) {
+                self.pdf = Some(pdf::PdfView::new(path.to_path_buf(), self.settings.pdf_double_page, self.settings.pdf_continuous));
+                self.enter_viewer();
+                self.mode = Mode::Pdf;
+            }
+            return;
+        }
+        self.pdf = None;
         let sel = self.selected_images();
         self.images = if sel.len() > 1 && sel.iter().any(|p| p == path) {
             sel
@@ -530,10 +545,11 @@ impl App {
         if self.leaving_edit(edit::Leave::Browser) {
             return;
         }
+        let pdf_path = self.pdf.take().map(|pdf| pdf.path);
         self.mode = Mode::Browser;
         self.fullscreen = false;
         self.on_top = false;
-        if let Some(p) = self.images.get(self.current).cloned() {
+        if let Some(p) = pdf_path.or_else(|| self.images.get(self.current).cloned()) {
             if let Some(&i) = self.index_of.get(&p) {
                 self.set_focus(i, false, false);
             }
@@ -626,14 +642,9 @@ impl App {
     }
 
 
-    fn apply_style(&mut self, ctx: &egui::Context) {
-        if self.style_set {
-            LABEL_FONTS_READY.store(true, std::sync::atomic::Ordering::Relaxed);
-            return;
-        }
-        self.style_set = true;
+    fn apply_style(ctx: &egui::Context) {
         install_system_font(ctx);
-        skin::init(ctx);
+        LABEL_FONTS_READY.store(true, std::sync::atomic::Ordering::Relaxed);
         let mut style = (*ctx.style()).clone();
         let mut v = egui::Visuals::light();
         v.panel_fill = FACE;
@@ -700,6 +711,10 @@ impl App {
         let t = match self.mode {
             Mode::Browser if self.settings.title_path => format!("Picture Browser - {}", self.folder.display()),
             Mode::Browser => "Picture Browser".into(),
+            Mode::Pdf => self.pdf.as_ref().map_or_else(
+                || "Picture Browser".into(),
+                |pdf| format!("{} - Picture Browser", files::display_name(&pdf.path)),
+            ),
             Mode::Viewer => match self.images.get(self.current) {
                 Some(p) => format!("{} - Picture Browser", files::display_name(p)),
                 None => "Picture Browser".into(),
@@ -712,7 +727,8 @@ impl App {
         let Some(out) = self.screenshot.clone() else { return };
         self.frames_drawn += 1;
         ctx.request_repaint();
-        let busy = self.mode == Mode::Viewer && self.images.get(self.current).is_some_and(|p| self.loading.contains(p));
+        let busy = self.pdf.as_ref().is_some_and(pdf::PdfView::busy)
+            || (self.mode == Mode::Viewer && self.images.get(self.current).is_some_and(|p| self.loading.contains(p)));
         if self.frames_drawn >= 120 && self.test_keys.is_empty() && (!busy || self.frames_drawn >= 900) && !self.shot_requested {
             self.shot_requested = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
@@ -757,6 +773,7 @@ impl eframe::App for App {
                         raw_input.events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
                     }
                 }
+                Some(TestInput::Text(text)) => raw_input.events.push(egui::Event::Text(text)),
                 Some(TestInput::Move(pos)) => raw_input.events.push(egui::Event::PointerMoved(pos)),
                 Some(TestInput::Press(pos)) => raw_input.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE }),
                 Some(TestInput::Release(pos)) => raw_input.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE }),
@@ -814,11 +831,17 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        skin::init(ctx);
         if self.hwnd.is_none() {
             use raw_window_handle::{HasWindowHandle, RawWindowHandle};
             if let Ok(RawWindowHandle::Win32(h)) = frame.window_handle().map(|w| w.as_raw()) {
-                self.hwnd = Some(h.hwnd.get());
+                let hwnd = h.hwnd.get();
+                self.hwnd = Some(hwnd);
+                self.startup_cloaked = crate::shellns::cloak_window(hwnd, true);
             }
+        }
+        if std::mem::take(&mut self.restore_maximized) && !self.fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         }
         if !self.icon_set {
             if let Some(hwnd) = self.hwnd {
@@ -826,12 +849,7 @@ impl eframe::App for App {
                 crate::shellns::set_window_icons(hwnd, "shell32.dll", 51586);
             }
         }
-        self.apply_style(ctx);
         ctx.data_mut(|d| d.insert_temp(egui::Id::new("tooltips"), self.settings.tooltips));
-        if self.focus_frames > 0 {
-            self.focus_frames -= 1;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-        }
         if self.screenshot.is_none() && ctx.input(|i| i.viewport().close_requested()) && self.edit.as_ref().is_some_and(|e| e.modified) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             if let Some(e) = &self.edit {
@@ -847,6 +865,7 @@ impl eframe::App for App {
         match self.mode {
             Mode::Browser => self.browser(ctx),
             Mode::Viewer => self.viewer(ctx),
+            Mode::Pdf => self.pdf_view(ctx),
         }
         self.dialogs(ctx);
         if self.on_top != self.on_top_applied && self.screenshot.is_none() {
@@ -854,6 +873,17 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal }));
         }
         self.title(ctx);
+        if self.startup_cloaked {
+            if ctx.cumulative_pass_nr() < 2 {
+                ctx.request_repaint();
+            } else if let Some(hwnd) = self.hwnd {
+                crate::shellns::cloak_window(hwnd, false);
+                self.startup_cloaked = false;
+                if self.screenshot.is_none() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+            }
+        }
         self.screenshot_step(ctx);
     }
 }
@@ -874,14 +904,7 @@ fn to_color_image(img: &image::RgbaImage) -> egui::ColorImage {
 }
 
 fn open_with_shell(path: &Path) {
-    #[cfg(windows)]
-    {
-        let _ = std::process::Command::new("cmd").args(["/C", "start", ""]).arg(path).spawn();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-    }
+    let _ = crate::shell::verb(path.as_os_str(), "open");
 }
 
 fn bevel(painter: &egui::Painter, r: Rect, _sunken: bool) {
@@ -983,6 +1006,7 @@ fn label_font(name: &str, size: f32) -> egui::FontId {
 
 enum TestInput {
     Key(egui::Key, egui::Modifiers),
+    Text(String),
     Move(Pos2),
     Press(Pos2),
     Release(Pos2),
@@ -997,6 +1021,9 @@ fn parse_test_keys(s: &str) -> std::collections::VecDeque<TestInput> {
     s.split(';')
         .flat_map(|k| -> Vec<TestInput> {
             let k = k.trim();
+            if let Some(text) = k.strip_prefix("Text:") {
+                return vec![TestInput::Text(text.to_string())];
+            }
             if let Some(v) = k.strip_prefix("Move:") {
                 return point(v).map(TestInput::Move).into_iter().collect();
             }
@@ -1134,7 +1161,7 @@ fn tool_icon_name(label: &str) -> Option<&'static str> {
 
 fn draw_icon(p: &egui::Painter, ctx: &egui::Context, tex: &TextureHandle, c: Pos2) {
     let ppp = ctx.pixels_per_point();
-    let size = tex.size_vec2() / ppp;
+    let size = Vec2::splat((skin::ICON_POINTS * ppp).round() / ppp);
     let min = ((c - size / 2.0) * ppp).round() / ppp;
     p.image(tex.id(), Rect::from_min_size(min, size), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
 }
@@ -1201,6 +1228,24 @@ fn tool_button(ui: &mut egui::Ui, glyph: &str, label: &str, tip: &str, on: bool)
                 p.rect_filled(page, 0.0, Color32::WHITE);
                 p.rect_stroke(page, 0.0, line(DARK), egui::StrokeKind::Inside);
             }
+        }
+        "pdf_single" | "pdf_double" | "pdf_scroll" => {
+            let (offsets, size): (&[(f32, f32)], Vec2) = match glyph {
+                "pdf_double" => (&[(-6.0, 0.0), (6.0, 0.0)], Vec2::new(10.0, 16.0)),
+                "pdf_scroll" => (&[(0.0, -5.5), (0.0, 5.5)], Vec2::new(13.0, 9.0)),
+                _ => (&[(0.0, 0.0)], Vec2::new(13.0, 17.0)),
+            };
+            for &(x, y) in offsets {
+                let page = Rect::from_center_size(c + Vec2::new(x, y), size);
+                p.rect_filled(page, 1.0, Color32::WHITE);
+                p.rect_stroke(page, 1.0, Stroke::new(1.0_f32, ACCENT), egui::StrokeKind::Inside);
+            }
+        }
+        "pdf_search" => {
+            let outline = Stroke::new(1.8_f32, ACCENT);
+            let center = c - Vec2::splat(2.5);
+            p.circle_stroke(center, 5.8, outline);
+            p.line_segment([center + Vec2::splat(4.0), c + Vec2::splat(7.0)], outline);
         }
         "flip_v" | "flip_h" => {
             let blue = Color32::from_rgb(0, 103, 192);
