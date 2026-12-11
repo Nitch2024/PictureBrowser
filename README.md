@@ -25,6 +25,15 @@ It's written in Rust with egui and built around Windows Explorer integration.
 - Copy the displayed image to the clipboard. Rotate it 90° in either direction, flip horizontally or vertically, crop a selected area, resize with optional aspect-ratio locking, or adjust brightness, contrast, gamma, and saturation.
 - Undo edits or save them in place. If the source format is read-only, saving opens a Save As dialog. The viewer prompts about unsaved changes when leaving an edited image.
 
+### PDF viewer preview
+
+PDF support is available in the local development build. The GitHub v0.1.0 release is the image viewer.
+
+- Open a read-only PDF from the file list, **File > Open**, or the command line.
+- Use the toolbar to jump to a page, choose single or double pages, toggle continuous scrolling, and fit pages to the window. Layout and scrolling preferences persist between sessions.
+- Press **Ctrl+F** to search the document text layer. Matches appear in yellow. Use **Next**, **Previous**, or **F3** to navigate between occurrences.
+- Toggle **Show gaps between pages (PDF)** under **Options > Viewer**.
+
 ### Batch convert
 
 - Select images in the browser and open **Tools > Batch Convert**.
@@ -47,13 +56,15 @@ Install the Rust toolchain and the Microsoft C++ Build Tools with the **Desktop 
 
 ```powershell
 cargo build --locked --release
-.\target\release\picture-browser.exe
+cargo run --locked --release
 ```
+
+The local development build produces `target\release\PictureBrowser.exe`. The v0.1.0 release file is named `picture-browser.exe`.
 
 You can also pass an image path directly:
 
 ```powershell
-.\target\release\picture-browser.exe "C:\Pictures\example.jpg"
+cargo run --locked --release -- "C:\Pictures\example.jpg"
 ```
 
 ## License
