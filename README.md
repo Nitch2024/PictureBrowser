@@ -1,12 +1,14 @@
 # Picture Browser
 
-Picture Browser is an experimental, lightweight image viewer and file browser inspired by ACDSee and XnView. It can't compete with those apps on features, but it's free, open source, and does everything I need for everyday browsing, quick edits, and batch conversion.
+Picture Browser is an experimental, fast, lightweight (25.1 MB) image viewer, PDF/CBZ/CBR reader, and file browser inspired by ACDSee, XnView, Perfect Viewer, Sumatra PDF, and many others. It can't compete with those apps on features, but it's free, open source, and does everything I need for everyday browsing, quick edits, and batch conversion.
 
 It's written in Rust with egui and built around Windows Explorer integration.
 
 ![Picture Browser screenshot](capture.png)
 
 ## Features
+
+- **Easy Windows file associations.** Choose **Options > Miscellaneous > Set File Associations…** to make Picture Browser your default for supported images, PDFs, and comics in one step. If any file types still need confirmation, Picture Browser opens the Windows app picker for those types.
 
 ### Browse and organize
 
@@ -36,9 +38,11 @@ It's written in Rust with egui and built around Windows Explorer integration.
 
 ### Read comics
 
-- Open CBZ (ZIP) and CBR (RAR) archives through the browser, File > Open, or the command line. Thumbnails show the cover.
-- Switch between left-to-right and right-to-left reading. Auto dual pairs portrait pages while keeping the cover and wide pages single. Page shadow shades the center of a spread.
-- Toggle JPEG deblocking, automatic brightness and contrast, or adaptive sharpening. These filters only affect display.
+- Open CBZ (ZIP) and CBR (RAR) archives through the browser, **File > Open**, or the command line. Thumbnails show the cover. Pages sort in natural numeric order, so `page2` comes before `page11`.
+- Switch between left-to-right and right-to-left reading from the comic toolbar. Picture Browser remembers the reading direction for each archive.
+- Use **Auto dual page** to pair portrait pages while keeping the cover and wide pages single. Toggle **Page shadow** to shade the center of a two-page spread.
+- Toggle JPEG deblocking, automatic brightness and contrast, or adaptive sharpening. Sharpening runs at the displayed page size, and all filters leave the archive untouched.
+- The viewer preloads fully filtered spreads in both directions for faster page turns.
 
 ### Batch convert
 
