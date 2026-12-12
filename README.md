@@ -34,6 +34,12 @@ It's written in Rust with egui and built around Windows Explorer integration.
 - Press **Ctrl+F** to search the document text layer. Matches appear in yellow. Use **Next**, **Previous**, or **F3** to navigate between occurrences.
 - Toggle **Show gaps between pages (PDF)** under **Options > Viewer**.
 
+### Read comics
+
+- Open CBZ (ZIP) and CBR (RAR) archives through the browser, File > Open, or the command line. Thumbnails show the cover.
+- Switch between left-to-right and right-to-left reading. Auto dual pairs portrait pages while keeping the cover and wide pages single. Page shadow shades the center of a spread.
+- Toggle JPEG deblocking, automatic brightness and contrast, or adaptive sharpening. These filters only affect display.
+
 ### Batch convert
 
 - Select images in the browser and open **Tools > Batch Convert**.
@@ -52,7 +58,7 @@ The Options dialog controls browser layout, thumbnail appearance, viewer startup
 
 ## Download
 
-Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.4/PictureBrowser.exe) for 64-bit Windows (23.2 MB).
+Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.5/PictureBrowser.exe) for 64-bit Windows (25.1 MB).
 
 ## Build and run on Windows
 

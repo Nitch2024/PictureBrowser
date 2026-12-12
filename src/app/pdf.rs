@@ -1,4 +1,6 @@
 use super::pdf_text::{self, normalize, PageText, TextMatch};
+use crate::comic_archive::ComicArchive;
+use crate::comic_filters::ComicOptions;
 use egui::{Color32, Key, TextureHandle, Vec2};
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
@@ -10,20 +12,158 @@ use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 
 const MAX_PAGE_PIXELS: f32 = 2400.0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct PageRequest {
+    index: usize,
+    display_size: Option<[u32; 2]>,
+    auto_levels: bool,
+    sharpen: bool,
+}
+
+impl PageRequest {
+    fn preview(index: usize) -> Self {
+        Self {
+            index,
+            display_size: None,
+            auto_levels: false,
+            sharpen: false,
+        }
+    }
+}
+
+struct ComicSpread {
+    pages: Vec<(usize, f32, bool)>,
+    size: Vec2,
+}
+
+impl ComicSpread {
+    fn requests(
+        &self,
+        options: ComicOptions,
+        pixels_per_point: f32,
+        max_side: f32,
+    ) -> Vec<PageRequest> {
+        let mut requests: Vec<_> = self
+            .pages
+            .iter()
+            .map(|&(index, width, known)| {
+                let display_size = (known && (options.auto_levels || options.sharpen)).then(|| {
+                    let extent = Vec2::new(width, self.size.y) * pixels_per_point;
+                    let scale = (max_side / extent.max_elem()).min(1.0);
+                    [extent.x, extent.y].map(|side| (side * scale).round().max(1.0) as u32)
+                });
+                PageRequest {
+                    index,
+                    display_size,
+                    auto_levels: options.auto_levels && display_size.is_some(),
+                    sharpen: options.sharpen && display_size.is_some(),
+                }
+            })
+            .collect();
+        requests.sort_unstable_by_key(|request| request.index);
+        requests
+    }
+}
+
 enum PageEvent {
     Open(Vec<f32>),
-    Rendered(usize, Result<egui::ColorImage, String>),
+    Rendered(PageRequest, Option<f32>, Result<egui::ColorImage, String>),
     Failed(String),
 }
 
 struct Renderer {
-    request: Sender<Vec<usize>>,
+    request: Sender<Vec<PageRequest>>,
     results: Receiver<PageEvent>,
 }
 
 impl Renderer {
+    fn start_comic(path: PathBuf, ctx: egui::Context, options: ComicOptions) -> Self {
+        let (request, jobs) = mpsc::channel::<Vec<PageRequest>>();
+        let (events, results) = mpsc::channel();
+        std::thread::spawn(move || {
+            let send = |event| {
+                let sent = events.send(event).is_ok();
+                ctx.request_repaint();
+                sent
+            };
+            let work = || -> Result<(), String> {
+                let mut archive = ComicArchive::open(&path)?;
+                if !send(PageEvent::Open(vec![0.0; archive.len()])) {
+                    return Ok(());
+                }
+                let mut pending = VecDeque::new();
+                let mut decoded: VecDeque<(usize, image::RgbaImage)> = VecDeque::new();
+                let mut completed = None;
+                loop {
+                    let completed_now = completed.take();
+                    if let Some(latest) = jobs.try_iter().last() {
+                        // A page turn can promote a prefetch just before it finishes.
+                        pending = latest
+                            .into_iter()
+                            .filter(|job| Some(*job) != completed_now)
+                            .collect();
+                    }
+                    let Some(request) = pending.pop_front() else {
+                        let Ok(next) = jobs.recv() else {
+                            return Ok(());
+                        };
+                        pending = next.into();
+                        continue;
+                    };
+                    let mut aspect = None;
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        let index = request.index;
+                        let page = if let Some(position) =
+                            decoded.iter().position(|(page, _)| *page == index)
+                        {
+                            decoded.remove(position).unwrap()
+                        } else {
+                            let (mut image, format) = archive.page(index)?;
+                            options.prepare_page(&mut image, format);
+                            (index, image)
+                        };
+                        aspect = Some(page.1.height() as f32 / page.1.width() as f32);
+                        decoded.push_front(page);
+                        decoded.truncate(6);
+                        const DECODED_CACHE_BYTES: usize = 64 * 1024 * 1024;
+                        let mut cache_bytes: usize =
+                            decoded.iter().map(|(_, page)| page.as_raw().len()).sum();
+                        while cache_bytes > DECODED_CACHE_BYTES && decoded.len() > 1 {
+                            cache_bytes -= decoded.pop_back().unwrap().1.as_raw().len();
+                        }
+                        let (_, source) = &decoded[0];
+                        let effects = ComicOptions {
+                            auto_levels: request.auto_levels,
+                            sharpen: request.sharpen,
+                            ..options
+                        };
+                        let page = effects.render(source, request.display_size);
+                        let size = [page.width() as usize, page.height() as usize];
+                        Ok(egui::ColorImage::from_rgba_unmultiplied(
+                            size,
+                            page.as_raw(),
+                        ))
+                    }))
+                    .unwrap_or_else(|_| Err("This comic page could not be rendered.".into()));
+                    if !send(PageEvent::Rendered(request, aspect, result)) {
+                        return Ok(());
+                    }
+                    completed = Some(request);
+                }
+            };
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                .unwrap_or_else(|_| Err("The comic archive could not be read.".into()));
+            if let Err(error) = result {
+                send(PageEvent::Failed(format!(
+                    "Could not open the comic: {error}"
+                )));
+            }
+        });
+        Self { request, results }
+    }
+
     fn start(path: PathBuf, ctx: egui::Context) -> Self {
-        let (request, pages) = mpsc::channel::<Vec<usize>>();
+        let (request, pages) = mpsc::channel::<Vec<PageRequest>>();
         let (events, results) = mpsc::channel();
         std::thread::spawn(move || {
             let send = |event| {
@@ -61,14 +201,14 @@ impl Renderer {
                     if let Some(latest) = pages.try_iter().last() {
                         pending = latest.into();
                     }
-                    let Some(index) = pending.pop_front() else {
+                    let Some(request) = pending.pop_front() else {
                         let Ok(next) = pages.recv() else {
                             return Ok(());
                         };
                         pending = next.into();
                         continue;
                     };
-                    if let Some(page) = pages_in_document.get(index) {
+                    if let Some(page) = pages_in_document.get(request.index) {
                         let (width, height) = page.render_dimensions();
                         let result = if width.is_finite()
                             && height.is_finite()
@@ -100,7 +240,7 @@ impl Renderer {
                         } else {
                             Err("This PDF page has invalid dimensions.".into())
                         };
-                        if !send(PageEvent::Rendered(index, result)) {
+                        if !send(PageEvent::Rendered(request, None, result)) {
                             return Ok(());
                         }
                     }
@@ -130,12 +270,17 @@ enum SearchEvent {
 
 pub(super) struct PdfView {
     pub(super) path: PathBuf,
+    comic: Option<ComicOptions>,
+    comic_waiting: bool,
+    comic_backwards: bool,
     renderer: Option<Renderer>,
     page: usize,
     page_count: usize,
     aspects: Vec<f32>,
     pages: HashMap<usize, Result<TextureHandle, String>>,
     wanted: std::ops::Range<usize>,
+    comic_requests: Vec<PageRequest>,
+    comic_rendered: HashMap<usize, PageRequest>,
     columns: usize,
     continuous: bool,
     jump: bool,
@@ -160,12 +305,17 @@ impl PdfView {
     pub(super) fn new(path: PathBuf, double_page: bool, continuous: bool) -> Self {
         Self {
             path,
+            comic: None,
+            comic_waiting: false,
+            comic_backwards: false,
             renderer: None,
             page: 0,
             page_count: 0,
             aspects: Vec::new(),
             pages: HashMap::new(),
             wanted: 0..0,
+            comic_requests: Vec::new(),
+            comic_rendered: HashMap::new(),
             columns: if double_page { 2 } else { 1 },
             continuous,
             jump: false,
@@ -187,7 +337,16 @@ impl PdfView {
         }
     }
 
+    pub(super) fn comic(path: PathBuf, options: ComicOptions) -> Self {
+        let mut view = Self::new(path, false, false);
+        view.comic = Some(options);
+        view
+    }
+
     pub(super) fn busy(&self) -> bool {
+        if self.comic.is_some() {
+            return self.comic_waiting;
+        }
         (!self.pages.contains_key(&self.page) && self.error.is_none())
             || self.text_pending.is_some()
     }
@@ -196,26 +355,40 @@ impl PdfView {
         if page >= self.page_count || page == self.page {
             return;
         }
+        if self.comic.is_some() {
+            self.comic_backwards = page < self.page;
+        }
         self.page = page;
         self.jump = true;
     }
 
     fn pump(&mut self, ctx: &egui::Context) {
-        let renderer = self
-            .renderer
-            .get_or_insert_with(|| Renderer::start(self.path.clone(), ctx.clone()));
+        let renderer = self.renderer.get_or_insert_with(|| match self.comic {
+            Some(options) => Renderer::start_comic(self.path.clone(), ctx.clone(), options),
+            None => Renderer::start(self.path.clone(), ctx.clone()),
+        });
         for event in renderer.results.try_iter() {
             match event {
                 PageEvent::Open(aspects) => {
                     self.page_count = aspects.len();
-                    self.aspects = aspects;
+                    self.page = self.page.min(self.page_count.saturating_sub(1));
+                    if self.aspects.len() != aspects.len() || self.comic.is_none() {
+                        self.aspects = aspects;
+                    }
                 }
-                PageEvent::Rendered(page, result) if self.wanted.contains(&page) => {
+                PageEvent::Rendered(request, aspect, result)
+                    if self.wanted.contains(&request.index) =>
+                {
+                    let page = request.index;
+                    if self.comic.is_some() {
+                        self.aspects[page] = aspect.unwrap_or(-1.0);
+                        self.comic_rendered.insert(page, request);
+                    }
                     self.pages.insert(
                         page,
                         result.map(|image| {
                             ctx.load_texture(
-                                format!("pdf:page:{page}"),
+                                format!("document:page:{page}"),
                                 image,
                                 egui::TextureOptions::LINEAR,
                             )
@@ -365,6 +538,18 @@ impl PdfView {
     }
 
     fn step(&mut self, forward: bool) {
+        if let Some(options) = self.comic {
+            let page = if forward {
+                self.page + self.comic_spread_len(self.page, options)
+            } else {
+                let Some(previous) = self.previous_comic_page(self.page, options) else {
+                    return;
+                };
+                previous
+            };
+            self.go(page);
+            return;
+        }
         let start = self.page / self.columns * self.columns;
         let page = if forward {
             start + self.columns
@@ -375,7 +560,9 @@ impl PdfView {
     }
 
     fn keys(&mut self, ctx: &egui::Context) -> bool {
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::F)) {
+        if self.comic.is_none()
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::F))
+        {
             self.find = true;
             self.focus_find = true;
         }
@@ -392,6 +579,17 @@ impl PdfView {
         if !ctx.wants_keyboard_input() {
             ctx.input(|input| {
                 if input.modifiers.alt {
+                    if let Some(comic) = &mut self.comic {
+                        if input.key_pressed(Key::Num1) {
+                            comic.auto_dual = false;
+                            self.jump = true;
+                        }
+                        if input.key_pressed(Key::Num2) {
+                            comic.auto_dual = true;
+                            self.jump = true;
+                        }
+                        return;
+                    }
                     if input.key_pressed(Key::Num1) {
                         self.set_columns(1);
                     }
@@ -403,10 +601,15 @@ impl PdfView {
                     }
                     return;
                 }
-                if input.key_pressed(Key::PageUp) || input.key_pressed(Key::ArrowLeft) {
+                let rtl = self.comic.is_some_and(|comic| comic.right_to_left);
+                if input.key_pressed(Key::PageUp)
+                    || input.key_pressed(if rtl { Key::ArrowRight } else { Key::ArrowLeft })
+                {
                     self.step(false);
                 }
-                if input.key_pressed(Key::PageDown) || input.key_pressed(Key::ArrowRight) {
+                if input.key_pressed(Key::PageDown)
+                    || input.key_pressed(if rtl { Key::ArrowLeft } else { Key::ArrowRight })
+                {
                     self.step(true);
                 }
                 if input.key_pressed(Key::Home) {
@@ -509,14 +712,61 @@ impl PdfView {
         let missing = range
             .clone()
             .filter(|page| !self.pages.contains_key(page))
+            .map(PageRequest::preview)
             .collect();
         self.wanted = range;
+        self.send_requests(missing);
+    }
+
+    fn request_comic_pages(&mut self, shown: &[PageRequest], nearby: &[PageRequest]) {
+        let range = self.page.saturating_sub(2)..(self.page + 4).min(self.page_count);
+        let wants_final = |index| {
+            shown
+                .iter()
+                .chain(nearby)
+                .any(|request| request.index == index)
+        };
+        // Render what is on screen first, then finish neighboring spreads, then
+        // fill in useful nearby previews.
+        let mut previews: Vec<_> = range.clone().filter(|&index| !wants_final(index)).collect();
+        previews.sort_by_key(|&index| {
+            (
+                index.abs_diff(self.page),
+                (index < self.page) != self.comic_backwards,
+            )
+        });
+        let requests: Vec<_> = shown
+            .iter()
+            .chain(nearby)
+            .copied()
+            .chain(previews.into_iter().map(PageRequest::preview))
+            .collect();
+        if self.comic_requests == requests {
+            return;
+        }
+        self.pages.retain(|index, _| range.contains(index));
+        self.comic_rendered.retain(|index, _| range.contains(index));
+        self.wanted = range;
+        let missing = requests
+            .iter()
+            .copied()
+            .filter(|job| {
+                self.comic_rendered
+                    .get(&job.index)
+                    .is_none_or(|rendered| wants_final(job.index) && rendered != job)
+            })
+            .collect();
+        self.comic_requests = requests;
+        self.send_requests(missing);
+    }
+
+    fn send_requests(&mut self, missing: Vec<PageRequest>) {
         if self
             .renderer
             .as_ref()
             .is_some_and(|worker| worker.request.send(missing).is_err())
         {
-            self.error = Some("The PDF could not be rendered.".into());
+            self.error = Some("The document could not be rendered.".into());
         }
     }
 
@@ -563,6 +813,251 @@ impl PdfView {
                 );
             }
         }
+    }
+
+    fn comic_spread_len(&self, page: usize, options: ComicOptions) -> usize {
+        let portrait = |index| self.aspects.get(index).is_some_and(|&aspect| aspect > 1.0);
+        if options.auto_dual && page > 0 && portrait(page) && portrait(page + 1) {
+            2
+        } else {
+            1
+        }
+    }
+
+    fn previous_comic_page(&self, page: usize, options: ComicOptions) -> Option<usize> {
+        let preceding = page.checked_sub(1)?;
+        let pair = preceding.saturating_sub(1);
+        Some(if self.comic_spread_len(pair, options) == 2 {
+            pair
+        } else {
+            preceding
+        })
+    }
+
+    fn comic_spread(
+        &self,
+        page: usize,
+        options: ComicOptions,
+        available: Vec2,
+    ) -> Option<ComicSpread> {
+        let &aspect = self.aspects.get(page)?;
+        if aspect == 0.0
+            || (options.auto_dual
+                && page > 0
+                && aspect > 1.0
+                && self.aspects.get(page + 1) == Some(&0.0))
+        {
+            return None;
+        }
+        let count = self.comic_spread_len(page, options);
+        let mut pages: Vec<_> = (page..page + count)
+            .map(|index| {
+                let aspect = self.aspects[index];
+                let known = aspect > 0.0;
+                (
+                    index,
+                    if known {
+                        aspect.recip().clamp(0.025, 40.0)
+                    } else {
+                        0.7
+                    },
+                    known,
+                )
+            })
+            .collect();
+        if options.right_to_left {
+            pages.reverse();
+        }
+        let total_width: f32 = pages.iter().map(|(_, width, _)| *width).sum();
+        let height = (available.x / total_width).min(available.y) * self.zoom;
+        for (_, width, _) in &mut pages {
+            *width *= height;
+        }
+        Some(ComicSpread {
+            pages,
+            size: Vec2::new(height * total_width, height),
+        })
+    }
+
+    fn comic_spread_ready(&self, shown: &[PageRequest]) -> bool {
+        shown
+            .iter()
+            .all(|request| self.comic_rendered.get(&request.index) == Some(request))
+    }
+
+    fn comic_content(&mut self, ctx: &egui::Context, fullscreen: bool, options: ComicOptions) {
+        let bg = if fullscreen {
+            Color32::BLACK
+        } else {
+            super::FACE
+        };
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(bg))
+            .show(ctx, |ui| {
+                if let Some(error) = &self.error {
+                    self.comic_waiting = false;
+                    ui.centered_and_justified(|ui| ui.label(error));
+                    return;
+                }
+                if self.page_count == 0 {
+                    self.comic_waiting = true;
+                    ui.centered_and_justified(|ui| ui.label("Loading comic…"));
+                    return;
+                }
+                let page = self.page;
+                let available = ui.available_size().max(Vec2::splat(1.0));
+                let Some(layout) = self.comic_spread(page, options, available) else {
+                    self.request_comic_pages(&[], &[]);
+                    self.comic_waiting = true;
+                    ui.centered_and_justified(|ui| ui.label("Loading pages…"));
+                    return;
+                };
+                let count = layout.pages.len();
+                let spread = layout.size;
+                let pixels_per_point = ui.ctx().pixels_per_point();
+                let max_texture = ui.input(|input| input.max_texture_side) as f32;
+                let max_side = max_texture
+                    .min((available.max_elem() * pixels_per_point).ceil().max(2560.0))
+                    .min(4096.0);
+                let shown = layout.requests(options, pixels_per_point, max_side);
+                let previous = self.previous_comic_page(page, options);
+                let next = Some(page + count);
+                let in_reading_order = if self.comic_backwards {
+                    [previous, next]
+                } else {
+                    [next, previous]
+                };
+                let mut nearby = Vec::new();
+                for index in in_reading_order.into_iter().flatten() {
+                    if let Some(neighbor) = self.comic_spread(index, options, available) {
+                        for request in neighbor.requests(options, pixels_per_point, max_side) {
+                            // A page-number jump can make adjacent layouts overlap.
+                            // Keep the visible page's texture at its current size.
+                            if !shown
+                                .iter()
+                                .chain(&nearby)
+                                .any(|job| job.index == request.index)
+                            {
+                                nearby.push(request);
+                            }
+                        }
+                    }
+                }
+                self.request_comic_pages(&shown, &nearby);
+                // Prefetched textures may have no display filters, or may
+                // have been rendered for a different size or filter selection.
+                self.comic_waiting = !self.comic_spread_ready(&shown);
+                if self.comic_waiting {
+                    ui.centered_and_justified(|ui| ui.label("Preparing pages…"));
+                    return;
+                }
+                let mut scroll = egui::ScrollArea::new([self.zoom > 1.0, self.zoom > 1.0])
+                    .id_salt(("comic_spread", &self.path, page));
+                if std::mem::take(&mut self.jump) {
+                    scroll = scroll.scroll_offset(Vec2::ZERO);
+                }
+                scroll.show(ui, |ui| {
+                    let (area, _) =
+                        ui.allocate_exact_size(available.max(spread), egui::Sense::hover());
+                    let origin = area.center() - spread / 2.0;
+                    let mut x = origin.x;
+                    let mut seam = origin.x;
+                    for (column, (index, width, _)) in layout.pages.into_iter().enumerate() {
+                        if column == 1 {
+                            seam = x;
+                        }
+                        self.paint_page(
+                            ui,
+                            index,
+                            egui::Rect::from_min_size(
+                                egui::pos2(x, origin.y),
+                                Vec2::new(width, spread.y),
+                            ),
+                        );
+                        x += width;
+                    }
+                    if count == 2 && options.shadow {
+                        let extent = (spread.x * 0.035).min(24.0);
+                        let mut mesh = egui::Mesh::default();
+                        for (x, alpha) in [(seam - extent, 0), (seam, 85), (seam + extent, 0)] {
+                            let color = Color32::from_black_alpha(alpha);
+                            mesh.colored_vertex(egui::pos2(x, origin.y), color);
+                            mesh.colored_vertex(egui::pos2(x, origin.y + spread.y), color);
+                        }
+                        mesh.indices.extend([0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5]);
+                        ui.painter().add(egui::Shape::mesh(mesh));
+                    }
+                });
+            });
+    }
+
+    fn comic_tools(&mut self, ui: &mut egui::Ui) -> Option<bool> {
+        let mut options = self.comic?;
+        let previous = options;
+        let (direction_icon, direction_label) = if options.right_to_left {
+            ("comic_rtl", "Right to left")
+        } else {
+            ("comic_ltr", "Left to right")
+        };
+        if super::tool_button(
+            ui,
+            direction_icon,
+            direction_label,
+            "Switch reading direction",
+            false,
+        ) {
+            options.right_to_left ^= true;
+        }
+        for (value, icon, title, tip) in [
+            (
+                &mut options.auto_dual,
+                "comic_dual",
+                "Auto dual page",
+                "Pair portrait pages, keeping covers and landscape pages single",
+            ),
+            (
+                &mut options.shadow,
+                "comic_shadow",
+                "Page shadow",
+                "Draw a shadow down the center of a two-page spread",
+            ),
+            (
+                &mut options.deblock,
+                "comic_deblock",
+                "Deblocking",
+                "Reduce JPEG block boundaries",
+            ),
+            (
+                &mut options.auto_levels,
+                "comic_contrast",
+                "Auto contrast",
+                "Adjust brightness and contrast using the scanned paper and ink levels",
+            ),
+            (
+                &mut options.sharpen,
+                "comic_sharpen",
+                "Adaptive sharpen",
+                "Sharpen at the displayed page size while limiting halos and halftone noise",
+            ),
+        ] {
+            if super::tool_button(ui, icon, title, tip, *value) {
+                *value ^= true;
+            }
+        }
+        if options.filters() != previous.filters() {
+            self.comic_requests.clear();
+            if options.deblock != previous.deblock {
+                self.renderer = None;
+                self.pages.clear();
+                self.wanted = 0..0;
+                self.comic_rendered.clear();
+                self.error = None;
+            }
+            ui.ctx().request_repaint();
+        }
+        self.jump |= options != previous;
+        self.comic = Some(options);
+        (options.right_to_left != previous.right_to_left).then_some(options.right_to_left)
     }
 
     fn content(&mut self, ctx: &egui::Context, fullscreen: bool, show_gaps: bool) {
@@ -761,10 +1256,21 @@ impl super::App {
             self.viewer_chrome(ctx, ctx.screen_rect().size());
         }
         if let Some(pdf) = &mut self.pdf {
-            self.settings.pdf_double_page = pdf.columns == 2;
-            self.settings.pdf_continuous = pdf.continuous;
-            pdf.search_bar(ctx);
-            pdf.content(ctx, self.fullscreen, self.settings.pdf_show_gaps);
+            if let Some(options) = pdf.comic {
+                self.settings.comic = ComicOptions {
+                    right_to_left: self.settings.comic.right_to_left,
+                    ..options
+                };
+                if pdf.renderer.is_none() {
+                    pdf.pump(ctx);
+                }
+                pdf.comic_content(ctx, self.fullscreen, options);
+            } else {
+                self.settings.pdf_double_page = pdf.columns == 2;
+                self.settings.pdf_continuous = pdf.continuous;
+                pdf.search_bar(ctx);
+                pdf.content(ctx, self.fullscreen, self.settings.pdf_show_gaps);
+            }
         }
         if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) != self.fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
@@ -790,15 +1296,15 @@ impl super::App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
         });
-        classic_menu(ui, "Edit", |ui| {
-            if let Some(pdf) = &mut self.pdf {
+        if let Some(pdf) = self.pdf.as_mut().filter(|pdf| pdf.comic.is_none()) {
+            classic_menu(ui, "Edit", |ui| {
                 if item(ui, "Find…", "Ctrl+F") {
                     pdf.find = true;
                     pdf.focus_find = true;
                     ui.close_menu();
                 }
-            }
-        });
+            });
+        }
         classic_menu(ui, "View", |ui| {
             if check_item(ui, "Toolbar", "", self.settings.viewer_toolbar) {
                 self.settings.viewer_toolbar ^= true;
@@ -826,17 +1332,19 @@ impl super::App {
                         ui.close_menu();
                     }
                 });
-                if check_item(ui, "Single page", "Alt+1", pdf.columns == 1) {
-                    pdf.set_columns(1);
-                    ui.close_menu();
-                }
-                if check_item(ui, "Double page", "Alt+2", pdf.columns == 2) {
-                    pdf.set_columns(2);
-                    ui.close_menu();
-                }
-                if check_item(ui, "Continuous scrolling", "Alt+C", pdf.continuous) {
-                    pdf.toggle_continuous();
-                    ui.close_menu();
+                if pdf.comic.is_none() {
+                    if check_item(ui, "Single page", "Alt+1", pdf.columns == 1) {
+                        pdf.set_columns(1);
+                        ui.close_menu();
+                    }
+                    if check_item(ui, "Double page", "Alt+2", pdf.columns == 2) {
+                        pdf.set_columns(2);
+                        ui.close_menu();
+                    }
+                    if check_item(ui, "Continuous scrolling", "Alt+C", pdf.continuous) {
+                        pdf.toggle_continuous();
+                        ui.close_menu();
+                    }
                 }
                 classic_menu(ui, "Zoom", |ui| {
                     if item(ui, "More", "+") {
@@ -943,41 +1451,49 @@ impl super::App {
                     self.fullscreen ^= true;
                 }
                 tool_separator(ui);
-                if tool_button(
-                    ui,
-                    "pdf_single",
-                    "Single page",
-                    "Show one page per row (Alt+1)",
-                    pdf.columns == 1,
-                ) {
-                    pdf.set_columns(1);
-                }
-                if tool_button(
-                    ui,
-                    "pdf_double",
-                    "Double page",
-                    "Show two pages side by side (Alt+2)",
-                    pdf.columns == 2,
-                ) {
-                    pdf.set_columns(2);
-                }
-                if tool_button(
-                    ui,
-                    "pdf_scroll",
-                    "Continuous scrolling",
-                    "Scroll through consecutive pages (Alt+C)",
-                    pdf.continuous,
-                ) {
-                    pdf.toggle_continuous();
-                }
-                if tool_button(
-                    ui,
-                    "pdf_search",
-                    "Find",
-                    "Search PDF text (Ctrl+F)",
-                    pdf.find,
-                ) {
-                    pdf.toggle_find();
+                if pdf.comic.is_some() {
+                    if let Some(right_to_left) = pdf.comic_tools(ui) {
+                        self.settings
+                            .comic_reading_directions
+                            .insert(pdf.path.clone(), right_to_left);
+                    }
+                } else {
+                    if tool_button(
+                        ui,
+                        "pdf_single",
+                        "Single page",
+                        "Show one page per row (Alt+1)",
+                        pdf.columns == 1,
+                    ) {
+                        pdf.set_columns(1);
+                    }
+                    if tool_button(
+                        ui,
+                        "pdf_double",
+                        "Double page",
+                        "Show two pages side by side (Alt+2)",
+                        pdf.columns == 2,
+                    ) {
+                        pdf.set_columns(2);
+                    }
+                    if tool_button(
+                        ui,
+                        "pdf_scroll",
+                        "Continuous scrolling",
+                        "Scroll through consecutive pages (Alt+C)",
+                        pdf.continuous,
+                    ) {
+                        pdf.toggle_continuous();
+                    }
+                    if tool_button(
+                        ui,
+                        "pdf_search",
+                        "Find",
+                        "Search PDF text (Ctrl+F)",
+                        pdf.find,
+                    ) {
+                        pdf.toggle_find();
+                    }
                 }
             }
             tool_separator(ui);
@@ -1013,7 +1529,56 @@ impl super::App {
             } else {
                 super::files::display_name(&pdf.path)
             };
-            super::status_bar(ui, &[pages, "PDF".into(), name], &[75.0, 60.0]);
+            let format = pdf.path.extension().map_or_else(String::new, |ext| {
+                ext.to_string_lossy().to_ascii_uppercase()
+            });
+            super::status_bar(ui, &[pages, format, name], &[75.0, 60.0]);
         }
+    }
+}
+
+#[cfg(test)]
+mod comic_display_tests {
+    use super::*;
+
+    #[test]
+    fn comic_waits_for_layout_and_both_final_page_textures() {
+        let options = ComicOptions {
+            auto_dual: true,
+            sharpen: true,
+            ..Default::default()
+        };
+        let mut view = PdfView::comic(PathBuf::from("test.cbz"), options);
+        view.page = 1;
+        view.page_count = 3;
+        view.aspects = vec![1.5, 1.5, 0.0];
+        assert!(view
+            .comic_spread(view.page, options, Vec2::new(960.0, 600.0))
+            .is_none());
+
+        view.aspects[2] = 1.5;
+        assert!(view
+            .comic_spread(view.page, options, Vec2::new(960.0, 600.0))
+            .is_some());
+        assert_eq!(view.comic_spread_len(view.page, options), 2);
+        let expected = [1, 2].map(|index| PageRequest {
+            index,
+            display_size: Some([800, 1200]),
+            auto_levels: true,
+            sharpen: true,
+        });
+        view.comic_rendered.insert(1, PageRequest::preview(1));
+        view.comic_rendered.insert(
+            2,
+            PageRequest {
+                sharpen: false,
+                ..expected[1]
+            },
+        );
+        assert!(!view.comic_spread_ready(&expected));
+        view.comic_rendered.insert(1, expected[0]);
+        assert!(!view.comic_spread_ready(&expected));
+        view.comic_rendered.insert(2, expected[1]);
+        assert!(view.comic_spread_ready(&expected));
     }
 }

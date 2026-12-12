@@ -2,6 +2,8 @@
 
 mod app;
 mod avif;
+mod comic_archive;
+mod comic_filters;
 mod decode;
 #[cfg(windows)]
 mod default_picker;

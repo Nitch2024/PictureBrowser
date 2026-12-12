@@ -626,7 +626,7 @@ impl App {
         }
         resp.context_menu(|ui| {
             let e = self.entries[i].clone();
-            if ui.button(if e.is_dir { "Open" } else if e.format.is_some() || decode::is_pdf(&e.path) { "View" } else { "Open" }).clicked() {
+            if ui.button(if e.is_dir { "Open" } else if e.format.is_some() || decode::is_paged_document(&e.path) { "View" } else { "Open" }).clicked() {
                 self.activate(i);
                 ui.close_menu();
             }
@@ -895,7 +895,7 @@ impl App {
                             let frame = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 4.0 + (img_h + 2.0 * b) / 2.0), Vec2::new(img_w + 2.0 * b, img_h + 2.0 * b));
                             if thumbs {
                                 let pic = self.thumbs.get(&e.path);
-                                if pic.is_none() && (e.format.is_some() || !e.is_dir && decode::is_pdf(&e.path)) {
+                                if pic.is_none() && (e.format.is_some() || !e.is_dir && decode::is_paged_document(&e.path)) {
                                     requests.push(e.path.clone());
                                 }
                                 xn_thumb_cell(ui.painter(), rect.shrink(gap / 2.0), e, pic, self.selected.contains(&i), resp.hovered(), self.focus == Some(i), &self.settings, pixels);

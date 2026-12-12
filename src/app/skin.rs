@@ -80,3 +80,32 @@ pub fn kind_icon(ctx: &egui::Context, dir: bool, ext: Option<&str>, points: f32)
         })
         .clone()
 }
+
+const FLUENT_COMIC_ICONS: &[(&str, &[u8])] = &[
+    ("comic_ltr", include_bytes!("icons/fluent/text_direction_horizontal_ltr_24_regular.svg")),
+    ("comic_rtl", include_bytes!("icons/fluent/text_direction_horizontal_rtl_24_regular.svg")),
+    ("comic_dual", include_bytes!("icons/fluent/book_open_text_24_regular.svg")),
+    ("comic_shadow", include_bytes!("icons/fluent/circle_shadow_24_regular.svg")),
+    ("comic_deblock", include_bytes!("icons/fluent/blur_24_regular.svg")),
+    ("comic_contrast", include_bytes!("icons/fluent/brightness_high_24_regular.svg")),
+    ("comic_sharpen", include_bytes!("icons/fluent/image_sparkle_24_regular.svg")),
+];
+
+pub fn fluent_comic_icon(ctx: &egui::Context, name: &str) -> Option<&'static TextureHandle> {
+    static ICONS: OnceLock<HashMap<&'static str, TextureHandle>> = OnceLock::new();
+    ICONS.get_or_init(|| {
+        FLUENT_COMIC_ICONS.iter().filter_map(|&(name, svg)| {
+            let tree = resvg::usvg::Tree::from_data(svg, &Default::default()).ok()?;
+            const SIZE: u32 = 96;
+            let mut pixmap = resvg::tiny_skia::Pixmap::new(SIZE, SIZE)?;
+            let scale = SIZE as f32 / tree.size().width().max(tree.size().height());
+            resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(scale, scale), &mut pixmap.as_mut());
+            for pixel in pixmap.data_mut().chunks_exact_mut(4) {
+                let alpha = pixel[3];
+                pixel[..3].fill(alpha);
+            }
+            let image = egui::ColorImage::from_rgba_premultiplied([SIZE as usize; 2], pixmap.data());
+            Some((name, ctx.load_texture(name, image, egui::TextureOptions::LINEAR)))
+        }).collect()
+    }).get(name)
+}

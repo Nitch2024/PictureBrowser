@@ -280,10 +280,7 @@ pub fn set_file_associations() -> Result<Vec<String>, String> {
     set_registry_string(CAPABILITIES, "ApplicationDescription", OsStr::new("Browse, view, and edit images."))?;
     let associations = format!(r"{CAPABILITIES}\FileAssociations");
     let mut claimed = Vec::new();
-    // `.pdf` is not in `Format::EXTENSIONS` because no image decoder handles it -
-    // it opens in the PDF viewer (`pdf::is_pdf`) - but it still has to be
-    // registered so Windows has an association for the type.
-    const EXTRA: &[&str] = &["pdf"];
+    const EXTRA: &[&str] = &["pdf", "cbz", "cbr"];
     let groups = crate::decode::Format::EXTENSIONS
         .iter()
         .map(|(extensions, _)| *extensions)

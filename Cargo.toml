@@ -10,6 +10,8 @@ path = "src/main.rs"
 
 [dependencies]
 eframe = { version = "0.31", features = ["persistence"] }
+rayon = "1"
+fast_image_resize = { version = "6.2", features = ["image"] }
 egui = "0.31"
 raw-window-handle = "0.6"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "tiff", "tga", "ico", "pnm", "webp", "dds", "hdr", "qoi"] }
@@ -20,6 +22,8 @@ serde = { version = "1", features = ["derive"] }
 rfd = "0.15"
 resvg = "0.45"
 hayro = "0.10"
+unrar = "0.5.8"
+zip = { version = "4.6.1", default-features = false, features = ["deflate-flate2-zlib-rs", "deflate64"] }
 crc32fast = "1"
 ron = "0.8"
 tempfile = "3"

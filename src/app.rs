@@ -419,7 +419,7 @@ impl App {
         let e = self.entries[i].clone();
         if e.is_dir {
             self.open_folder(e.path);
-        } else if e.format.is_some() || decode::is_pdf(&e.path) {
+        } else if e.format.is_some() || decode::is_paged_document(&e.path) {
             self.open_viewer_at(&e.path);
         } else {
             open_with_shell(&e.path);
@@ -469,9 +469,15 @@ impl App {
     }
 
     fn open_viewer_at(&mut self, path: &Path) {
-        if decode::is_pdf(path) {
+        if decode::is_paged_document(path) {
             if !self.leaving_edit(edit::Leave::Browser) {
-                self.pdf = Some(pdf::PdfView::new(path.to_path_buf(), self.settings.pdf_double_page, self.settings.pdf_continuous));
+                self.pdf = Some(if decode::is_pdf(path) {
+                    pdf::PdfView::new(path.to_path_buf(), self.settings.pdf_double_page, self.settings.pdf_continuous)
+                } else {
+                    let path = std::fs::canonicalize(path).map(strip_verbatim).unwrap_or_else(|_| path.to_path_buf());
+                    let options = self.settings.comic_options(&path);
+                    pdf::PdfView::comic(path, options)
+                });
                 self.enter_viewer();
                 self.mode = Mode::Pdf;
             }
@@ -1212,6 +1218,15 @@ fn tool_button(ui: &mut egui::Ui, glyph: &str, label: &str, tip: &str, on: bool)
     let (resp, r) = flat_button(ui, Vec2::new(TOOL_SIZE, TOOL_SIZE), &tip, on, tooltips);
     let p = ui.painter();
     let c = r.center();
+    if glyph.starts_with("comic_") {
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, ui.is_enabled(), on, label));
+        if let Some(tex) = skin::fluent_comic_icon(ui.ctx(), glyph) {
+            let bounds = Rect::from_center_size(c, Vec2::splat(skin::ICON_POINTS));
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            p.image(tex.id(), bounds, uv, if on { highlight_text() } else { INK });
+            return resp.clicked();
+        }
+    }
     if let Some(name) = tool_icon_name(label) {
         if let Some(tex) = skin::icon(name) {
             draw_icon(p, ui.ctx(), tex, c);

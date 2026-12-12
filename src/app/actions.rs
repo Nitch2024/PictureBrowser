@@ -198,8 +198,8 @@ impl App {
     }
 
     pub(super) fn open_file_dialog(&mut self) {
-        let exts = ["avif", "webp", "jxl", "heic", "heif", "svg", "svgz", "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "tga", "ico", "psd", "pcx", "qoi", "dds", "hdr", "pdf"];
-        let Some(file) = rfd::FileDialog::new().set_title("Open").set_directory(self.here()).add_filter("Images and PDFs", &exts).add_filter("All files", &["*"]).pick_file() else { return };
+        let exts = ["avif", "webp", "jxl", "heic", "heif", "svg", "svgz", "jpg", "jpeg", "png", "gif", "bmp", "tif", "tiff", "tga", "ico", "psd", "pcx", "qoi", "dds", "hdr", "pdf", "cbz", "cbr"];
+        let Some(file) = rfd::FileDialog::new().set_title("Open").set_directory(self.here()).add_filter("Images, PDFs, and comics", &exts).add_filter("All files", &["*"]).pick_file() else { return };
         if let Some(dir) = file.parent() {
             self.open_folder(dir.to_path_buf());
         }

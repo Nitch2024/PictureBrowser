@@ -1,7 +1,8 @@
 
 use crate::files::SortBy;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Debug)]
 pub enum ViewMode {
@@ -51,6 +52,8 @@ pub struct Settings {
     pub pdf_show_gaps: bool,
     pub pdf_double_page: bool,
     pub pdf_continuous: bool,
+    pub comic: crate::comic_filters::ComicOptions,
+    pub comic_reading_directions: BTreeMap<PathBuf, bool>,
     pub viewer_status: bool,
     pub tree_width: f32,
     pub preview_height: f32,
@@ -146,6 +149,8 @@ impl Default for Settings {
             pdf_show_gaps: true,
             pdf_double_page: false,
             pdf_continuous: false,
+            comic: Default::default(),
+            comic_reading_directions: BTreeMap::new(),
             viewer_status: true,
             tree_width: 200.0,
             preview_height: 200.0,
@@ -217,5 +222,33 @@ impl Default for Settings {
             label_align: 1,
             label_font: "Segoe UI".into(),
         }
+    }
+}
+
+impl Settings {
+    pub fn comic_options(&self, path: &Path) -> crate::comic_filters::ComicOptions {
+        crate::comic_filters::ComicOptions {
+            right_to_left: self.comic_reading_directions.get(path).copied()
+                .unwrap_or(self.comic.right_to_left),
+            ..self.comic
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comic_reading_direction_is_saved_independently_for_each_archive() {
+        let mut settings = Settings::default();
+        let manga = PathBuf::from("manga.cbz");
+        let comic = PathBuf::from("comic.cbr");
+        settings.comic_reading_directions.insert(manga.clone(), true);
+        settings.comic_reading_directions.insert(comic.clone(), false);
+        let restored: Settings = ron::from_str(&ron::to_string(&settings).unwrap()).unwrap();
+        assert!(restored.comic_options(&manga).right_to_left);
+        assert!(!restored.comic_options(&comic).right_to_left);
+        assert!(!restored.comic_options(Path::new("unseen.cbz")).right_to_left);
     }
 }
