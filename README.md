@@ -20,6 +20,7 @@ It's written in Rust with egui and built around Windows Explorer integration.
 ### View and edit
 
 - Open images from the browser, a file dialog, Explorer, or the command line. Choose whether files opened from Explorer reuse an existing window or open a new one.
+- Right-click an image and choose **Edit** to open it in an external editor. Set or change the editor under **Options > Miscellaneous**.
 - Step through images in a selection or folder. View at actual size, fit to the window, zoom and pan, or switch to full screen.
 - Play animated GIF and WebP images and navigate pages when an image supplies them.
 - Copy the displayed image to the clipboard. Rotate it 90° in either direction, flip horizontally or vertically, crop a selected area, resize with optional aspect-ratio locking, or adjust brightness, contrast, gamma, and saturation.
@@ -47,11 +48,11 @@ It's written in Rust with egui and built around Windows Explorer integration.
 
 ### Preferences and shortcuts
 
-The Options dialog controls browser layout, thumbnail appearance, viewer startup and zoom behavior, window placement, file operations, and tooltips. Preferences persist between sessions. Use **Help > Keyboard** for the in-app shortcut list.
+The Options dialog controls browser layout, thumbnail appearance, viewer startup and zoom behavior, window placement, file operations, and tooltips. Preferences persist between sessions. Picture Browser keeps one backup of the previous settings and loads it if the current settings file fails validation. Use **Help > Keyboard** for the in-app shortcut list.
 
 ## Download
 
-Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.3/PictureBrowser.exe) for 64-bit Windows (23.1 MB).
+Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.4/PictureBrowser.exe) for 64-bit Windows (23.2 MB).
 
 ## Build and run on Windows
 

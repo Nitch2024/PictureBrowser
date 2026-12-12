@@ -3066,6 +3066,7 @@ name = "picture-browser"
 version = "0.1.0"
 dependencies = [
  "avif-parse",
+ "crc32fast",
  "eframe",
  "egui",
  "hayro",
@@ -3076,7 +3077,9 @@ dependencies = [
  "raw-window-handle",
  "resvg",
  "rfd",
+ "ron",
  "serde",
+ "tempfile",
  "windows",
  "windows-sys 0.59.0",
  "winit",

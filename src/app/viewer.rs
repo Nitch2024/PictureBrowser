@@ -104,6 +104,14 @@ impl App {
                 if ui.button("Previous image").clicked() { self.step(-1); ui.close_menu(); }
                 ui.separator();
                 if ui.button("Full-screen").clicked() { self.fullscreen ^= true; ui.close_menu(); }
+                if cfg!(windows) {
+                    if let Some(path) = path.as_deref() {
+                        if ui.button("Edit").clicked() {
+                            ui.close_menu();
+                            self.open_in_editor(path);
+                        }
+                    }
+                }
                 if ui.button("Copy image").clicked() { self.copy_current(ui.ctx()); ui.close_menu(); }
                 if ui.button("Browse").clicked() { self.back_to_browser(); ui.close_menu(); }
             });

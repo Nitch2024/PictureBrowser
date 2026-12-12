@@ -12,6 +12,7 @@ mod loader;
 #[cfg(windows)]
 mod registration;
 mod settings;
+mod settings_store;
 mod shell;
 mod shellns;
 mod wic;
@@ -119,8 +120,22 @@ fn main() -> eframe::Result<()> {
         persist_window: screenshot.is_none(),
         ..Default::default()
     };
-    if screenshot.is_some() {
-        options.persistence_path = Some(std::env::temp_dir().join("picture-browser-check.ron"));
+    // eframe writes its own file in place. Give it a private scratch file,
+    // while our store saves the authoritative settings atomically.
+    let scratch = tempfile::tempdir().ok();
+    let mut settings_store = None;
+    if let Some(scratch) = &scratch {
+        let path = scratch.path().join("app.ron");
+        if screenshot.is_none() {
+            if let Some(directory) = eframe::storage_dir("Picture Browser") {
+                settings_store = settings_store::SettingsStore::prepare(directory, &path).ok();
+            }
+        }
+        options.persistence_path = Some(path);
+    } else {
+        options.persistence_path = Some(std::env::temp_dir().join(format!(
+            "picture-browser-scratch-{}.ron", std::process::id()
+        )));
     }
     #[cfg(target_os = "macos")]
     if screenshot.is_some() {
@@ -148,6 +163,6 @@ fn main() -> eframe::Result<()> {
         }));
     }
     eframe::run_native("Picture Browser", options, Box::new(move |cc| {
-        Ok(Box::new(app::App::new(cc, start, screenshot, restore_maximized.get())))
+        Ok(Box::new(app::App::new(cc, start, screenshot, restore_maximized.get(), settings_store)))
     }))
 }

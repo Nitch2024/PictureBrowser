@@ -20,7 +20,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-const SETTINGS_KEY: &str = "picture-browser-settings";
+use crate::settings_store::{SettingsStore, PREFERENCES as SETTINGS_KEY};
 
 const FACE: Color32 = Color32::from_rgb(240, 240, 240);
 const WELL: Color32 = Color32::WHITE;
@@ -132,6 +132,7 @@ enum Dialog {
 
 pub struct App {
     settings: Settings,
+    settings_store: Option<SettingsStore>,
     mode: Mode,
     pdf: Option<pdf::PdfView>,
     folder: PathBuf,
@@ -203,7 +204,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>, screenshot: Option<PathBuf>, restore_maximized: bool) -> App {
+    pub fn new(cc: &eframe::CreationContext<'_>, start: Option<PathBuf>, screenshot: Option<PathBuf>, restore_maximized: bool, settings_store: Option<SettingsStore>) -> App {
         let mut settings: Settings = cc.storage.and_then(|s| eframe::get_value(s, SETTINGS_KEY)).unwrap_or_default();
         if settings.startup_files == 1 {
             settings.startup_files = 0;
@@ -233,6 +234,7 @@ impl App {
         let loader = Loader::new(&cc.egui_ctx);
         let mut app = App {
             settings,
+            settings_store,
             mode: Mode::Browser,
             pdf: None,
             folder: PathBuf::new(),
@@ -336,6 +338,9 @@ impl App {
                 "details" => app.settings.view = crate::settings::ViewMode::Details,
                 _ => {}
             }
+        }
+        if let Some(store) = &mut app.settings_store {
+            store.remember_preferences(&app.settings);
         }
         app
     }
@@ -829,6 +834,11 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         if self.screenshot.is_none() {
             eframe::set_value(storage, SETTINGS_KEY, &self.settings);
+            if let Some(store) = &mut self.settings_store {
+                if let Err(error) = store.save(storage) {
+                    eprintln!("Could not save Picture Browser settings: {error}");
+                }
+            }
         }
     }
 

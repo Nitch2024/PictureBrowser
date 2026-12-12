@@ -630,7 +630,12 @@ impl App {
                 self.activate(i);
                 ui.close_menu();
             }
-            if !e.is_dir && ui.button("Open with default program").clicked() {
+            if cfg!(windows) && e.format.is_some() {
+                if ui.button("Edit").clicked() {
+                    ui.close_menu();
+                    self.open_in_editor(&e.path);
+                }
+            } else if !e.is_dir && ui.button("Open with default program").clicked() {
                 open_with_shell(&e.path);
                 ui.close_menu();
             }

@@ -35,6 +35,7 @@ pub const COLUMN_NAMES: [&str; 6] = ["Name", "Size", "Type", "Modified", "Image 
 #[serde(default)]
 pub struct Settings {
     pub last_folder: Option<PathBuf>,
+    pub external_editor: Option<PathBuf>,
     pub remember_dir: bool,
     pub view: ViewMode,
     pub sort_by: SortBy,
@@ -129,6 +130,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             last_folder: None,
+            external_editor: None,
             remember_dir: true,
             view: ViewMode::List,
             sort_by: SortBy::Name,

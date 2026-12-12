@@ -515,6 +515,20 @@ fn misc_page(p: &mut Page, s: &mut Settings) -> bool {
     p.check(26.0, 108.0, 130.0, 10.0, "Display &print setup before printing", &mut s.print_setup_first);
     p.check(182.0, 74.0, 60.0, 10.0, "&Tool tips", &mut s.tooltips);
     p.check(182.0, 91.0, 60.0, 10.0, "&Info tips", &mut s.infotips);
+    #[cfg(windows)]
+    {
+        if p.button(26.0, 141.0, 98.0, 17.0, "&Change Image Editor...") {
+            if let Some(editor) = super::actions::pick_image_editor(s.external_editor.as_deref()) {
+                s.external_editor = Some(editor);
+            }
+        }
+        let editor = s.external_editor.as_deref()
+            .map(|path| path.to_string_lossy())
+            .unwrap_or_else(|| "No image editor selected".into());
+        let rect = p.rect(26.0, 124.0, 250.0, 14.0);
+        p.ui.put(rect, egui::Label::new(egui::RichText::new(editor.as_ref())
+            .size(OPT_FONT).color(INK)).truncate()).on_hover_text(editor.as_ref());
+    }
     p.button(181.0, 141.0, 95.0, 17.0, "Set &File Associations...")
 }
 

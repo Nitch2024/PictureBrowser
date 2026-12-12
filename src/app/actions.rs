@@ -5,6 +5,18 @@ use std::ffi::OsStr;
 
 const PRINTABLE: [&str; 9] = ["jpg", "jpeg", "jpe", "png", "bmp", "dib", "gif", "tif", "tiff"];
 
+pub(super) fn pick_image_editor(current: Option<&Path>) -> Option<PathBuf> {
+    let mut dialog = rfd::FileDialog::new()
+        .set_title("Choose an image editor")
+        .add_filter("Programs", &["exe"]);
+    if let Some(directory) = current.and_then(Path::parent).filter(|path| path.is_dir()) {
+        dialog = dialog.set_directory(directory);
+    }
+    dialog.pick_file().filter(|path| {
+        path.is_file() && path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    })
+}
+
 impl App {
     pub(super) fn targets(&self) -> Vec<PathBuf> {
         if self.mode == Mode::Viewer {
@@ -163,6 +175,25 @@ impl App {
                 }
             }
             Err(e) => self.dialog = Dialog::Message(format!("Could not copy the image: {e}")),
+        }
+    }
+
+    pub(super) fn open_in_editor(&mut self, image: &Path) {
+        let editor = match self.settings.external_editor.take().filter(|path| path.is_file()) {
+            Some(editor) => editor,
+            None => {
+                let Some(editor) = pick_image_editor(None) else {
+                    return;
+                };
+                editor
+            }
+        };
+
+        match std::process::Command::new(&editor).arg(image).spawn() {
+            Ok(_) => self.settings.external_editor = Some(editor),
+            Err(error) => {
+                self.dialog = Dialog::Message(format!("Could not start {}. {error}", editor.display()));
+            }
         }
     }
 
