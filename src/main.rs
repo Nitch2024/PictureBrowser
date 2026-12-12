@@ -115,7 +115,7 @@ fn main() -> eframe::Result<()> {
     let mut options = eframe::NativeOptions {
         viewport,
         #[cfg(windows)]
-        renderer: eframe::Renderer::Wgpu,
+        renderer: eframe::Renderer::Glow,
         persist_window: screenshot.is_none(),
         ..Default::default()
     };
