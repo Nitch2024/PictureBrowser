@@ -1,4 +1,4 @@
-
+﻿
 use super::*;
 use egui::{Align2, FontId, Sense};
 
@@ -553,3 +553,4 @@ pub(super) fn classic_window(ctx: &egui::Context, title: &str, size: Vec2, body:
         });
     super::dialogs::keep_on_top(ctx, shown);
 }
+

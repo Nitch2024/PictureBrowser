@@ -1,10 +1,70 @@
-
+﻿
 use std::path::PathBuf;
 
 #[cfg(windows)]
 fn wide(s: &std::ffi::OsStr) -> Vec<u16> {
     use std::os::windows::ffi::OsStrExt;
     s.encode_wide().chain(Some(0)).collect()
+}
+
+/// Read a `REG_SZ` value, returning `None` when the key or value is absent.
+#[cfg(windows)]
+fn registry_string(key: &str, name: &str) -> Option<String> {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegGetValueW, HKEY_CLASSES_ROOT, RRF_RT_REG_SZ};
+
+    let key = wide(std::ffi::OsStr::new(key));
+    let name = wide(std::ffi::OsStr::new(name));
+    let mut size = 0u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CLASSES_ROOT,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut size),
+        )
+    };
+    if status.is_err() || size < 2 {
+        return None;
+    }
+    let mut buffer = vec![0u16; (size as usize) / 2];
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CLASSES_ROOT,
+            PCWSTR(key.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if status.is_err() {
+        return None;
+    }
+    let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    let value = String::from_utf16_lossy(&buffer[..end]);
+    if value.is_empty() { None } else { Some(value) }
+}
+
+/// Whether `HKCR\<extension>` resolves to a class that has a runnable
+/// `shell\open\command`.
+///
+/// When it does not, the shell has no command to execute and falls back to its
+/// unknown-type handler - CLSID `{E44E9428-BDBC-4987-A099-40DC8FD255E7}`
+/// ("Execute Unknown"), whose `LocalServer32` is `OpenWith.exe`, i.e. the
+/// "Pick an app" dialog. An extension whose class default points at such a stub
+/// always prompts, however correct its `UserChoice` is.
+#[cfg(windows)]
+fn extension_has_runnable_class(extension: &str) -> bool {
+    let Some(class) = registry_string(extension, "") else {
+        // No default class at all: UserChoice governs, so leave it alone.
+        return true;
+    };
+    registry_string(&format!(r"{class}\shell\open\command"), "").is_some()
 }
 
 #[cfg(windows)]
@@ -174,6 +234,155 @@ pub fn clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
     None
 }
 
+#[cfg(windows)]
 pub fn set_file_associations() -> Result<usize, String> {
-    Err("File association changes are disabled in this build.".into())
+    use std::ffi::{OsStr, OsString};
+    use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
+
+    let exe = std::env::current_exe().map_err(|err| err.to_string())?;
+    let mut command = OsString::from("\"");
+    command.push(exe.as_os_str());
+    command.push("\" \"%1\"");
+
+    const PROG_ID: &str = "PictureBrowser.Image";
+    const CAPABILITIES: &str = r"Software\PictureBrowser\Capabilities";
+    let prog_key = format!(r"Software\Classes\{PROG_ID}");
+    set_registry_string(&prog_key, "", OsStr::new("Picture Browser image"))?;
+    let mut icon = OsString::from("\"");
+    icon.push(exe.as_os_str());
+    icon.push("\",0");
+    set_registry_string(&format!(r"{prog_key}\DefaultIcon"), "", &icon)?;
+    set_registry_string(&format!(r"{prog_key}\shell\open\command"), "", &command)?;
+
+    // Without these, Windows labels the entry with the executable's file name
+    // ("Picture Browser.exe") in Open with and Default apps. FriendlyApplicationName
+    // supplies the display name; FriendlyTypeName names the file type itself, so
+    // Windows does not fall back to something like "JPG file".
+    set_registry_string(&prog_key, "FriendlyApplicationName", OsStr::new("Picture Browser"))?;
+    set_registry_string(&prog_key, "FriendlyTypeName", OsStr::new("Picture Browser image"))?;
+    set_registry_string(&format!(r"{prog_key}\Application"), "ApplicationName", OsStr::new("Picture Browser"))?;
+    set_registry_string(&format!(r"{prog_key}\Application"), "ApplicationDescription", OsStr::new("Browse, view, and edit images."))?;
+    set_registry_string(&format!(r"{prog_key}\Application"), "ApplicationCompany", OsStr::new("Picture Browser"))?;
+
+    // Windows creates a Applications\<exe-name> key on first Open with, named
+    // after the executable and carrying whatever path ran then. Re-point it at
+    // this build so the entry does not launch a stale binary, and give it the
+    // friendly name so it does not display as an .exe file name.
+    if let Some(stem) = exe.file_name() {
+        let mut app = OsString::from(r"Software\Classes\Applications\");
+        app.push(stem);
+        let app = app.to_string_lossy().into_owned();
+        set_registry_string(&app, "FriendlyAppName", OsStr::new("Picture Browser"))?;
+        set_registry_string(&format!(r"{app}\shell\open\command"), "", &command)?;
+    }
+
+    set_registry_string(CAPABILITIES, "ApplicationName", OsStr::new("Picture Browser"))?;
+    set_registry_string(CAPABILITIES, "ApplicationDescription", OsStr::new("Browse, view, and edit images."))?;
+    let associations = format!(r"{CAPABILITIES}\FileAssociations");
+    let mut claimed = Vec::new();
+    // `.pdf` is not in `Format::EXTENSIONS` because no image decoder handles it -
+    // it opens in the PDF viewer (`pdf::is_pdf`) - but it still has to be
+    // registered so Windows has an association for the type.
+    const EXTRA: &[&str] = &["pdf"];
+    let groups = crate::decode::Format::EXTENSIONS
+        .iter()
+        .map(|(extensions, _)| *extensions)
+        .chain(EXTRA.iter().copied());
+    for extensions in groups {
+        for extension in extensions.split_whitespace() {
+            let extension = format!(".{extension}");
+            set_registry_string(&associations, &extension, OsStr::new(PROG_ID))?;
+            let open_with = format!(r"Software\Classes\{extension}\OpenWithProgids");
+            set_registry_string(&open_with, PROG_ID, OsStr::new(""))?;
+            // If the extension's own class resolves to something without an open
+            // verb (for example a bare "pngfile" stub), the shell cannot launch
+            // anything and shows the "Pick an app" dialog. Point those extensions
+            // at our ProgId, which does have shell\open\command.
+            if !extension_has_runnable_class(&extension) {
+                set_registry_string(&format!(r"Software\Classes\{extension}"), "", OsStr::new(PROG_ID))?;
+            }
+            claimed.push(extension);
+        }
+    }
+    set_registry_string(r"Software\RegisteredApplications", "Picture Browser", OsStr::new(CAPABILITIES))?;
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+
+    // The ProgId is now registered, so Windows will accept UserChoiceLatest.
+    // Write it directly; fall back to the Settings UI for extensions Windows
+    // protects (UCPD) or any other refusal.
+    let (mut written, mut failures) = (0usize, Vec::new());
+    for extension in &claimed {
+        match crate::registration::Association::set(extension, PROG_ID) {
+            Ok(_) => written += 1,
+            Err(err) => failures.push(format!("{extension}: {err}")),
+        }
+    }
+
+    // The shell raises the "how do you want to open this file" picker when a
+    // handler is available that the user has never acknowledged:
+    // CBindAndInvokeStaticVerb::ConfirmUserChoiceIfNewHandlersAvailable tests
+    // SHAssocEnumHandlers(ext, 0x1000) and calls InvokeOpenWith when non-empty.
+    // Record the acknowledgement for every registered handler first.
+    for extension in &claimed {
+        let _ = crate::registration::acknowledge_handlers(extension);
+    }
+
+    unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
+
+    if failures.is_empty() {
+        return Ok(claimed.len());
+    }
+    if written == 0 {
+        // Nothing stuck: hand off to Settings, as before.
+        return verb(OsStr::new("ms-settings:defaultapps?registeredAppUser=Picture%20Browser"), "open")
+            .or_else(|_| verb(OsStr::new("ms-settings:defaultapps"), "open"))
+            .map(|()| claimed.len());
+    }
+    // A partial failure is reported rather than silently opening Settings, so
+    // the user knows some types did not stick. Keep the list short so the
+    // message box stays readable.
+    let mut parts = Vec::new();
+    if !failures.is_empty() {
+        let shown = failures.iter().take(5).cloned().collect::<Vec<_>>().join("\n");
+        let more = failures.len().saturating_sub(5);
+        parts.push(format!(
+            "Windows refused {failed} association{s}:\n{shown}{tail}",
+            failed = failures.len(),
+            s = if failures.len() == 1 { "" } else { "s" },
+            tail = if more > 0 { format!("\n...and {more} more") } else { String::new() },
+        ));
+    }
+    Err(format!(
+        "Registered {written} of {} image types.\n\n{}",
+        claimed.len(),
+        parts.join("\n\n")
+    ))
+}
+
+#[cfg(windows)]
+fn set_registry_string(key: &str, name: &str, value: &std::ffi::OsStr) -> Result<(), String> {
+    use std::ffi::OsStr;
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ};
+
+    let key_wide = wide(OsStr::new(key));
+    let name = wide(OsStr::new(name));
+    let value = wide(value);
+    unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            PCWSTR(key_wide.as_ptr()),
+            PCWSTR(name.as_ptr()),
+            REG_SZ.0,
+            Some(value.as_ptr().cast()),
+            (value.len() * size_of::<u16>()) as u32,
+        )
+    }
+    .ok()
+    .map_err(|err| format!("Could not update {key}: {err}"))
+}
+
+#[cfg(not(windows))]
+pub fn set_file_associations() -> Result<usize, String> {
+    Err("File associations are available on Windows.".into())
 }

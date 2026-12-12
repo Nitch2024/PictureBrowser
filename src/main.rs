@@ -7,6 +7,8 @@ mod files;
 mod imgedit;
 mod instance;
 mod loader;
+#[cfg(windows)]
+mod registration;
 mod settings;
 mod shell;
 mod shellns;
@@ -18,6 +20,51 @@ const DEFAULT_WINDOW_SIZE: [f32; 2] = [960.0, 600.0];
 const MIN_WINDOW_SIZE: [f32; 2] = [480.0, 320.0];
 
 fn main() -> eframe::Result<()> {
+    /*
+    // Debug helpers for the per-user UserChoiceLatest state.
+    #[cfg(windows)]
+    {
+        if std::env::args_os().any(|a| a == "--verify-userchoice") {
+            let mut out = String::new();
+            for ext in [".png", ".jpg", ".dds", ".psd", ".pgm", ".qoi"] {
+                match crate::registration::Association::verify(ext, "PictureBrowser.Image") {
+                    Ok(ok) => out.push_str(&format!("{ext}: verify={ok}\n")),
+                    Err(e) => out.push_str(&format!("{ext}: error {e:?}\n")),
+                }
+            }
+            let _ = std::fs::write(r"C:\Users\Cedrick\Downloads\SetUserFTA_v1.8.3\verify.log", out);
+            return Ok(());
+        }
+        if std::env::args_os().any(|a| a == "--acknowledge") {
+            let mut out = String::new();
+            for &(exts, _) in crate::decode::Format::EXTENSIONS {
+                for e in exts.split_whitespace() {
+                    let ext = format!(".{e}");
+                    match crate::registration::acknowledge_handlers(&ext) {
+                        Ok(n) => out.push_str(&format!("{ext}: {n}\n")),
+                        Err(err) => out.push_str(&format!("{ext}: error {err:?}\n")),
+                    }
+                }
+            }
+            let _ = std::fs::write(r"C:\Users\Cedrick\Downloads\SetUserFTA_v1.8.3\ack.log", out);
+            return Ok(());
+        }
+        if std::env::args_os().any(|a| a == "--force-userchoice") {
+            let mut out = String::new();
+            for &(exts, _) in crate::decode::Format::EXTENSIONS {
+                for e in exts.split_whitespace() {
+                    let ext = format!(".{e}");
+                    let cleared = crate::registration::Association::clear(&ext);
+                    let set = crate::registration::Association::set(&ext, "PictureBrowser.Image");
+                    let ver = crate::registration::Association::verify(&ext, "PictureBrowser.Image");
+                    out.push_str(&format!("{ext}: clear={cleared:?} set={set:?} verify={ver:?}\n"));
+                }
+            }
+            let _ = std::fs::write(r"C:\Users\Cedrick\Downloads\SetUserFTA_v1.8.3\force.log", out);
+            return Ok(());
+        }
+    }
+    */
     let mut screenshot: Option<PathBuf> = None;
     let mut start: Option<PathBuf> = None;
     let mut args = std::env::args_os().skip(1);
