@@ -626,7 +626,7 @@ impl App {
         }
         resp.context_menu(|ui| {
             let e = self.entries[i].clone();
-            if ui.button(if e.is_dir { "Open" } else if e.format.is_some() || pdf::is_pdf(&e.path) { "View" } else { "Open" }).clicked() {
+            if ui.button(if e.is_dir { "Open" } else if e.format.is_some() || decode::is_pdf(&e.path) { "View" } else { "Open" }).clicked() {
                 self.activate(i);
                 ui.close_menu();
             }
@@ -890,7 +890,7 @@ impl App {
                             let frame = Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 4.0 + (img_h + 2.0 * b) / 2.0), Vec2::new(img_w + 2.0 * b, img_h + 2.0 * b));
                             if thumbs {
                                 let pic = self.thumbs.get(&e.path);
-                                if e.format.is_some() && pic.is_none() {
+                                if pic.is_none() && (e.format.is_some() || !e.is_dir && decode::is_pdf(&e.path)) {
                                     requests.push(e.path.clone());
                                 }
                                 xn_thumb_cell(ui.painter(), rect.shrink(gap / 2.0), e, pic, self.selected.contains(&i), resp.hovered(), self.focus == Some(i), &self.settings, pixels);
@@ -1115,8 +1115,8 @@ fn xn_thumb_cell(p: &egui::Painter, cell: Rect, e: &files::Entry, pic: Option<&S
     let labels = Rect::from_min_max(Pos2::new(cell.left() + 1.0, cell.bottom() - xn_labels_height(set)), Pos2::new(cell.right() - 1.0, cell.bottom() - 1.0));
     let area = Rect::from_min_max(cell.min + Vec2::splat(pad + border), Pos2::new(cell.right() - pad - border, labels.top() - pad - border));
     let edge = if selected { highlight() } else { rgb(set.thumb_border_color) };
-    match (e.format, pic) {
-        (Some(_), Some(Slot::Ready(tex))) => {
+    match pic {
+        Some(Slot::Ready(tex)) => {
             let s = tex.size_vec2() / pixels;
             let k = (area.width() / s.x).min(area.height() / s.y).min(1.0);
             let size = s * k;

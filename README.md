@@ -27,6 +27,7 @@ It's written in Rust with egui and built around Windows Explorer integration.
 
 ### View PDFs
 
+- Browse PDFs with thumbnails from their first nonblank page.
 - Open a read-only PDF from the file list, **File > Open**, or the command line.
 - Use the toolbar to jump to a page, choose single or double pages, toggle continuous scrolling, and fit pages to the window. Layout and scrolling preferences persist between sessions.
 - Press **Ctrl+F** to search the document text layer. Matches appear in yellow. Use **Next**, **Previous**, or **F3** to navigate between occurrences.
@@ -50,7 +51,7 @@ The Options dialog controls browser layout, thumbnail appearance, viewer startup
 
 ## Download
 
-Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.0/PictureBrowser.exe) for 64-bit Windows (27.5 MB).
+Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.2/PictureBrowser.exe) for 64-bit Windows (27.7 MB).
 
 ## Build and run on Windows
 

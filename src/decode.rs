@@ -277,7 +277,63 @@ fn exif_tag_text(data: &[u8], tag: u16) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+pub fn is_pdf(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
+}
+
+fn pdf_thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<(RgbaImage, String), String> {
+    use hayro::hayro_interpret::InterpreterSettings;
+    use hayro::hayro_syntax::Pdf;
+    use hayro::vello_cpu::color::palette::css::WHITE;
+    use hayro::{PixmapSettings, RenderCache, RenderSettings};
+
+    let bytes = std::fs::read(path).map_err(|err| err.to_string())?;
+    let render = || {
+        let document = Pdf::new(bytes).map_err(|err| format!("{err:?}"))?;
+        let pages = document.pages();
+        let interpreter = InterpreterSettings::default();
+        let settings = RenderSettings::default();
+        // Inspect enough pixels to retain fine content even in small thumbnails.
+        let probe_w = max_w.clamp(512, 1024) as f32;
+        let probe_h = max_h.clamp(512, 1024) as f32;
+        for page in pages.iter() {
+            let (w, h) = page.render_dimensions();
+            if !w.is_finite() || !h.is_finite() || w < 1.0 || h < 1.0 {
+                continue;
+            }
+            let scale = (probe_w / w).min(probe_h / h);
+            let pixmap = hayro::render(
+                page,
+                &RenderCache::new(),
+                &interpreter,
+                &settings,
+                &PixmapSettings {
+                    x_scale: scale.max(1.0 / w),
+                    y_scale: scale.max(1.0 / h),
+                    bg_color: WHITE,
+                },
+            );
+            let rgba = pixmap.data_as_u8_slice();
+            if rgba.chunks_exact(4).all(|pixel| pixel[..3] == [255, 255, 255]) {
+                continue;
+            }
+            let image = RgbaImage::from_raw(pixmap.width().into(), pixmap.height().into(), rgba.to_vec())
+                .ok_or_else(|| "Invalid rendered PDF image.".to_string())?;
+            let thumbnail = image::DynamicImage::ImageRgba8(image).thumbnail(max_w.max(1), max_h.max(1)).into_rgba8();
+            let count = pages.len();
+            let props = if count == 1 { "PDF, 1 page".to_string() } else { format!("PDF, {count} pages") };
+            return Ok((thumbnail, props));
+        }
+        Err("The PDF has no visible pages.".into())
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(render))
+        .unwrap_or_else(|_| Err("The PDF thumbnail could not be rendered.".into()))
+}
+
 pub fn decode_thumb(path: &Path, max_w: u32, max_h: u32) -> Result<(RgbaImage, String), String> {
+    if is_pdf(path) {
+        return pdf_thumbnail(path, max_w, max_h);
+    }
     let format = Format::from_path(path).ok_or_else(|| "not an image".to_string())?;
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     if format == Format::Svg {

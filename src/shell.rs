@@ -235,7 +235,7 @@ pub fn clipboard_files() -> Option<(Vec<PathBuf>, bool)> {
 }
 
 #[cfg(windows)]
-pub fn set_file_associations() -> Result<usize, String> {
+pub fn set_file_associations() -> Result<Vec<String>, String> {
     use std::ffi::{OsStr, OsString};
     use windows::Win32::UI::Shell::{SHChangeNotify, SHCNE_ASSOCCHANGED, SHCNF_IDLIST};
 
@@ -308,14 +308,8 @@ pub fn set_file_associations() -> Result<usize, String> {
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
 
     // The ProgId is now registered, so Windows will accept UserChoiceLatest.
-    // Write it directly; fall back to the Settings UI for extensions Windows
-    // protects (UCPD) or any other refusal.
-    let (mut written, mut failures) = (0usize, Vec::new());
     for extension in &claimed {
-        match crate::registration::Association::set(extension, PROG_ID) {
-            Ok(_) => written += 1,
-            Err(err) => failures.push(format!("{extension}: {err}")),
-        }
+        let _ = crate::registration::Association::set(extension, PROG_ID);
     }
 
     // The shell raises the "how do you want to open this file" picker when a
@@ -329,34 +323,8 @@ pub fn set_file_associations() -> Result<usize, String> {
 
     unsafe { SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None) };
 
-    if failures.is_empty() {
-        return Ok(claimed.len());
-    }
-    if written == 0 {
-        // Nothing stuck: hand off to Settings, as before.
-        return verb(OsStr::new("ms-settings:defaultapps?registeredAppUser=Picture%20Browser"), "open")
-            .or_else(|_| verb(OsStr::new("ms-settings:defaultapps"), "open"))
-            .map(|()| claimed.len());
-    }
-    // A partial failure is reported rather than silently opening Settings, so
-    // the user knows some types did not stick. Keep the list short so the
-    // message box stays readable.
-    let mut parts = Vec::new();
-    if !failures.is_empty() {
-        let shown = failures.iter().take(5).cloned().collect::<Vec<_>>().join("\n");
-        let more = failures.len().saturating_sub(5);
-        parts.push(format!(
-            "Windows refused {failed} association{s}:\n{shown}{tail}",
-            failed = failures.len(),
-            s = if failures.len() == 1 { "" } else { "s" },
-            tail = if more > 0 { format!("\n...and {more} more") } else { String::new() },
-        ));
-    }
-    Err(format!(
-        "Registered {written} of {} image types.\n\n{}",
-        claimed.len(),
-        parts.join("\n\n")
-    ))
+    claimed.retain(|extension| !crate::default_picker::is_current_default(extension));
+    Ok(claimed)
 }
 
 #[cfg(windows)]
@@ -383,6 +351,6 @@ fn set_registry_string(key: &str, name: &str, value: &std::ffi::OsStr) -> Result
 }
 
 #[cfg(not(windows))]
-pub fn set_file_associations() -> Result<usize, String> {
+pub fn set_file_associations() -> Result<Vec<String>, String> {
     Err("File associations are available on Windows.".into())
 }

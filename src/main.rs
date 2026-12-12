@@ -3,6 +3,8 @@
 mod app;
 mod avif;
 mod decode;
+#[cfg(windows)]
+mod default_picker;
 mod files;
 mod imgedit;
 mod instance;
@@ -83,6 +85,11 @@ fn main() -> eframe::Result<()> {
         } else if start.is_none() {
             start = Some(PathBuf::from(a));
         }
+    }
+
+    #[cfg(windows)]
+    if screenshot.is_none() && start.as_deref().is_some_and(default_picker::is_picker_file) {
+        return Ok(());
     }
 
     if screenshot.is_none() {

@@ -6,6 +6,18 @@ type Action = Box<dyn FnOnce(&mut App)>;
 
 impl App {
     pub(super) fn dialogs(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if let Dialog::FileDefaults(receiver) = &self.dialog {
+            use std::sync::mpsc::TryRecvError;
+            match receiver.try_recv() {
+                Ok(errors) if errors.is_empty() => self.dialog = Dialog::None,
+                Ok(errors) => self.dialog = Dialog::Message(errors.join("\n")),
+                Err(TryRecvError::Disconnected) => {
+                    self.dialog = Dialog::Message("The Windows picker could not finish.".into());
+                }
+                Err(TryRecvError::Empty) => return,
+            }
+        }
         if !matches!(self.dialog, Dialog::None) {
             block_rest(ctx);
         }
@@ -19,15 +31,14 @@ impl App {
                 ctx.data_mut(|d| d.remove::<Vec2>(egui::Id::new(("dialog-moved", "Options"))));
             }
             if let Some(result) = association {
-                self.dialog = Dialog::Message(match result {
-                    Ok(count) => format!(
-                        "Successfully registered {count} image {}.\n\n\
-                         To change the default app for a type, open Windows Settings > \
-                         Default apps (or right-click a file > Open with > Choose another app).",
-                        if count == 1 { "type" } else { "types" }
-                    ),
-                    Err(err) => format!("Registration failed:\n{err}"),
-                });
+                self.dialog = match result {
+                    #[cfg(windows)]
+                    Ok(pending) if !pending.is_empty() => {
+                        Dialog::FileDefaults(crate::default_picker::open_remaining(pending, ctx.clone()))
+                    }
+                    Ok(_) => Dialog::Message("Picture Browser is the default for all supported formats.".into()),
+                    Err(err) => Dialog::Message(format!("Registration failed:\n{err}")),
+                };
             }
             return;
         }
@@ -42,6 +53,8 @@ impl App {
         let recycle = !self.settings.no_recycle;
         match &mut self.dialog {
             Dialog::None => {}
+            #[cfg(windows)]
+            Dialog::FileDefaults(_) => {}
             Dialog::Message(text) => {
                 let text = text.clone();
                 if message_box(ctx, "Picture Browser", skin::icon("info"), &text, None, &["OK"], 0).is_some() {

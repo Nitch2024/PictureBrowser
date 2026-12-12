@@ -284,13 +284,13 @@ impl App {
         }
     }
 
-    pub(super) fn options_window(&mut self, ctx: &egui::Context) -> (bool, Option<Settings>, Option<Result<usize, String>>) {
+    pub(super) fn options_window(&mut self, ctx: &egui::Context) -> (bool, Option<Settings>, Option<Result<Vec<String>, String>>) {
         let Dialog::Options(state) = &mut self.dialog else { return (false, None, None) };
         let pages: Vec<usize> = if state.from_viewer { (3..6).collect() } else { (0..6).collect() };
         state.tab = state.tab.min(pages.len() - 1);
         let mut close = false;
         let mut apply = None;
-        let mut association_result: Option<Result<usize, String>> = None;
+        let mut association_result: Option<Result<Vec<String>, String>> = None;
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
         let size = Vec2::new(PAGE_W + 16.0, PAGE_H + 64.0);
         classic_window(ctx, "Options", size, |ui, closed| {

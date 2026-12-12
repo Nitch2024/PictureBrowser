@@ -116,6 +116,8 @@ enum Dialog {
     Rename { path: PathBuf, text: String },
     Delete { paths: Vec<PathBuf> },
     Options(options::OptionsState),
+    #[cfg(windows)]
+    FileDefaults(std::sync::mpsc::Receiver<Vec<String>>),
     Batch(Box<batch::BatchState>),
     BatchRun(Box<batch::RunState>),
     Resize { spec: crate::imgedit::ResizeSpec, size: (u32, u32) },
@@ -412,7 +414,7 @@ impl App {
         let e = self.entries[i].clone();
         if e.is_dir {
             self.open_folder(e.path);
-        } else if e.format.is_some() || pdf::is_pdf(&e.path) {
+        } else if e.format.is_some() || decode::is_pdf(&e.path) {
             self.open_viewer_at(&e.path);
         } else {
             open_with_shell(&e.path);
@@ -462,7 +464,7 @@ impl App {
     }
 
     fn open_viewer_at(&mut self, path: &Path) {
-        if pdf::is_pdf(path) {
+        if decode::is_pdf(path) {
             if !self.leaving_edit(edit::Leave::Browser) {
                 self.pdf = Some(pdf::PdfView::new(path.to_path_buf(), self.settings.pdf_double_page, self.settings.pdf_continuous));
                 self.enter_viewer();
