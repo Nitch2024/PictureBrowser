@@ -331,8 +331,16 @@ pub fn is_pdf(path: &Path) -> bool {
     path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf"))
 }
 
+pub fn is_djvu(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("djvu") || ext.eq_ignore_ascii_case("djv"))
+}
+
+pub fn is_fixed_page_document(path: &Path) -> bool {
+    is_pdf(path) || is_djvu(path)
+}
+
 pub fn is_paged_document(path: &Path) -> bool {
-    is_pdf(path) || crate::comic_archive::is_comic(path)
+    is_fixed_page_document(path) || crate::comic_archive::is_comic(path)
 }
 
 fn pdf_thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<(RgbaImage, String), String> {
@@ -385,6 +393,10 @@ fn pdf_thumbnail(path: &Path, max_w: u32, max_h: u32) -> Result<(RgbaImage, Stri
 }
 
 pub fn decode_thumb(path: &Path, max_w: u32, max_h: u32) -> Result<(RgbaImage, String), String> {
+    if is_djvu(path) {
+        return std::panic::catch_unwind(|| crate::djvu::thumbnail(path, max_w, max_h))
+            .unwrap_or_else(|_| Err("The DjVu thumbnail could not be rendered.".into()));
+    }
     if is_pdf(path) {
         return pdf_thumbnail(path, max_w, max_h);
     }

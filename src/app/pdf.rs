@@ -70,6 +70,41 @@ struct WebLink {
     url: url::Url,
 }
 
+fn djvu_web_links(document: &djvu_rs::Document, index: usize, page: &djvu_rs::Page<'_>) -> Vec<WebLink> {
+    use djvu_rs::{annotation::Shape, Rotation};
+
+    let links = document.inner().page(index).and_then(|page| page.hyperlinks()).unwrap_or_default();
+    let width = f64::from(page.width().max(1));
+    let height = f64::from(page.height().max(1));
+    let unit = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+    let project = |x: f64, y: f64| {
+        let (x, y) = (x / width, 1.0 - y / height);
+        let (x, y) = match page.rotation() {
+            Rotation::None => (x, y),
+            Rotation::Cw90 => (1.0 - y, x),
+            Rotation::Ccw90 => (y, 1.0 - x),
+            Rotation::Rot180 => (1.0 - x, 1.0 - y),
+        };
+        egui::pos2(x as f32, y as f32)
+    };
+    links.into_iter().filter_map(|link| {
+        let url = url::Url::parse(&link.url).ok()?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        let rect = match link.shape {
+            Shape::Rect(rect) | Shape::Oval(rect) | Shape::Text(rect) => rect,
+            _ => return None,
+        };
+        let (x, y) = (f64::from(rect.x), f64::from(rect.y));
+        let bounds = egui::Rect::from_two_pos(
+            project(x, y),
+            project(x + f64::from(rect.width), y + f64::from(rect.height)),
+        ).intersect(unit);
+        bounds.is_positive().then_some(WebLink { bounds, url })
+    }).collect()
+}
+
 fn page_web_links(page: &hayro::hayro_syntax::page::Page<'_>) -> Vec<WebLink> {
     use hayro::hayro_syntax::object::{Array, Dict, Name, Rect, String as PdfString};
 
@@ -152,6 +187,46 @@ struct Renderer {
 }
 
 impl Renderer {
+    fn render_djvu(
+        path: &std::path::Path,
+        requests: Receiver<Vec<PageRequest>>,
+        send: impl Fn(PageEvent) -> bool,
+    ) -> Result<(), String> {
+        let document = crate::djvu::open(path)?;
+        if document.page_count() == 0 {
+            return Err("The DjVu document contains no pages.".into());
+        }
+        let (aspects, web_links) = (0..document.page_count()).map(|index| {
+            document.page(index).map_or_else(
+                |_| (1.0, Vec::new()),
+                |page| {
+                    let aspect = page.display_height().max(1) as f32 / page.display_width().max(1) as f32;
+                    (aspect.clamp(0.025, 40.0), djvu_web_links(&document, index, &page))
+                },
+            )
+        }).unzip();
+        if !send(PageEvent::Open { aspects, web_links }) {
+            return Ok(());
+        }
+        let mut pending = VecDeque::new();
+        loop {
+            if let Some(latest) = requests.try_iter().last() {
+                pending = latest.into();
+            }
+            let Some(request): Option<PageRequest> = pending.pop_front() else {
+                let Ok(next) = requests.recv() else { return Ok(()) };
+                pending = next.into();
+                continue;
+            };
+            let result = document.page(request.index).map_err(|error| error.to_string())
+                .and_then(|page| crate::djvu::render(&page, MAX_PAGE_PIXELS as u32, MAX_PAGE_PIXELS as u32))
+                .map(|image| super::to_color_image(&image));
+            if !send(PageEvent::Rendered(request, None, result)) {
+                return Ok(());
+            }
+        }
+    }
+
     fn start_comic(path: PathBuf, ctx: egui::Context, options: ComicOptions) -> Self {
         let (request, jobs) = mpsc::channel::<Vec<PageRequest>>();
         let (events, results) = mpsc::channel();
@@ -246,7 +321,12 @@ impl Renderer {
                 ctx.request_repaint();
                 sent
             };
+            let djvu = crate::decode::is_djvu(&path);
+            let format = if djvu { "DjVu" } else { "PDF" };
             let render_document = || -> Result<(), String> {
+                if djvu {
+                    return Self::render_djvu(&path, pages, &send);
+                }
                 let data = std::fs::read(path).map_err(|err| err.to_string())?;
                 let document = Pdf::new(data).map_err(|err| format!("{err:?}"))?;
                 let pages_in_document = document.pages();
@@ -327,11 +407,11 @@ impl Renderer {
                 Ok(Ok(())) => {}
                 Ok(Err(error)) => {
                     send(PageEvent::Failed(format!(
-                        "Could not open the PDF: {error}"
+                        "Could not open the {format}: {error}"
                     )));
                 }
                 Err(_) => {
-                    send(PageEvent::Failed("The PDF could not be rendered.".into()));
+                    send(PageEvent::Failed(format!("The {format} could not be rendered.")));
                 }
             }
         });
@@ -509,7 +589,7 @@ impl PdfView {
                         break;
                     }
                     Err(TryRecvError::Disconnected) => {
-                        self.search_error = Some("The PDF text could not be extracted.".into());
+                        self.search_error = Some("The document text could not be extracted.".into());
                         self.text_pending = None;
                         break;
                     }
@@ -541,7 +621,7 @@ impl PdfView {
             };
             let work = || pdf_text::index(&path, |page| send(SearchEvent::Page(page)));
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
-                .unwrap_or_else(|_| Err("The PDF text could not be extracted.".into()));
+                .unwrap_or_else(|_| Err("The document text could not be extracted.".into()));
             let _ = tx.send(SearchEvent::Finished(result));
             ctx.request_repaint();
         });
@@ -630,6 +710,31 @@ impl PdfView {
         self.jump = true;
     }
 
+    fn document_row(&self, page: usize) -> usize {
+        if self.columns == 2 && crate::decode::is_djvu(&self.path) && page > 0 {
+            let last = self.page_count - 1;
+            if page == last {
+                return 1 + (last - 1).div_ceil(2);
+            }
+            return 1 + (page - 1) / 2;
+        }
+        page / self.columns
+    }
+
+    fn document_row_pages(&self, row: usize) -> std::ops::Range<usize> {
+        if self.columns == 2 && crate::decode::is_djvu(&self.path) {
+            let last = self.page_count.saturating_sub(1);
+            if row == 0 {
+                return 0..self.page_count.min(1);
+            }
+            let start = (1 + (row - 1) * 2).min(last);
+            let end = if start == last { self.page_count } else { (start + 2).min(last) };
+            return start..end;
+        }
+        let start = (row * self.columns).min(self.page_count);
+        start..(start + self.columns).min(self.page_count)
+    }
+
     fn step_target(&self, forward: bool) -> Option<usize> {
         let page = if let Some(options) = self.comic {
             if forward {
@@ -638,11 +743,11 @@ impl PdfView {
                 self.previous_comic_page(self.page, options)?
             }
         } else {
-            let start = self.page / self.columns * self.columns;
+            let row = self.document_row(self.page);
             if forward {
-                start + self.columns
+                self.document_row_pages(row).end
             } else {
-                start.checked_sub(self.columns)?
+                self.document_row_pages(row.checked_sub(1)?).start
             }
         };
         (page < self.page_count).then_some(page)
@@ -812,6 +917,22 @@ impl PdfView {
             .map(PageRequest::preview)
             .collect();
         self.wanted = range;
+        self.send_requests(missing);
+    }
+
+    fn request_djvu_pages(&mut self, visible: std::ops::Range<usize>, columns: usize) {
+        let nearby = visible.start.saturating_sub(columns)..(visible.end + columns).min(self.page_count);
+        if self.wanted == nearby {
+            return;
+        }
+        self.pages.retain(|page, _| nearby.contains(page));
+        let missing = visible.clone()
+            .chain(visible.end..nearby.end)
+            .chain((nearby.start..visible.start).rev())
+            .filter(|page| !self.pages.contains_key(page))
+            .map(PageRequest::preview)
+            .collect();
+        self.wanted = nearby;
         self.send_requests(missing);
     }
 
@@ -1191,7 +1312,7 @@ impl PdfView {
                     return;
                 }
                 if self.page_count == 0 {
-                    ui.centered_and_justified(|ui| ui.label("Loading PDF…"));
+                    ui.centered_and_justified(|ui| ui.label("Loading document…"));
                     return;
                 }
 
@@ -1207,21 +1328,23 @@ impl PdfView {
                     available.x
                 };
                 let columns = self.columns.min(self.page_count);
-                let selected_row = self.page / columns;
-                let row_count = self.page_count.div_ceil(columns);
-                let last = ((selected_row + 1) * columns).min(self.page_count);
+                let selected_row = self.document_row(self.page);
+                let row_count = self.document_row(self.page_count - 1) + 1;
+                let rows: Vec<_> = (0..row_count).map(|row| self.document_row_pages(row)).collect();
+                let djvu = crate::decode::is_djvu(&self.path);
+                let row_columns = |row: usize| if djvu { rows[row].len() } else { columns };
                 let row_aspect = |row: usize| {
-                    let first = row * columns;
-                    let last = (first + columns).min(self.page_count);
-                    self.aspects[first..last]
-                        .iter()
-                        .copied()
-                        .fold(0.0_f32, f32::max)
+                    self.aspects[rows[row].clone()].iter().copied().fold(0.0_f32, f32::max)
                 };
-                let width_fit =
-                    ((view_width - (columns - 1) as f32 * gap) / columns as f32).max(1.0);
-                let row_width = |aspect: f32| width_fit.min(available.y / aspect) * self.zoom;
-                let spread_width = |width: f32| width * columns as f32 + gap * (columns - 1) as f32;
+                let row_width = |row: usize, aspect: f32| {
+                    let count = row_columns(row);
+                    let fit = ((view_width - (count - 1) as f32 * gap) / count as f32).max(1.0);
+                    fit.min(available.y / aspect) * self.zoom
+                };
+                let spread_width = |row: usize, width: f32| {
+                    let count = row_columns(row);
+                    width * count as f32 + gap * (count - 1) as f32
+                };
                 let mut scroll =
                     egui::ScrollArea::new([self.zoom > 1.0, self.continuous || self.zoom > 1.0])
                         .auto_shrink([false, false]);
@@ -1229,10 +1352,15 @@ impl PdfView {
                 let jump = std::mem::take(&mut self.jump);
                 if !self.continuous {
                     let aspect = row_aspect(selected_row);
-                    let width = row_width(aspect);
+                    let width = row_width(selected_row, aspect);
                     let height = width * aspect;
-                    let spread_width = spread_width(width);
-                    self.request_pages((selected_row * columns)..last);
+                    let spread_width = spread_width(selected_row, width);
+                    let visible = rows[selected_row].clone();
+                    if djvu {
+                        self.request_djvu_pages(visible, columns);
+                    } else {
+                        self.request_pages(visible);
+                    }
                     if let Some(bounds) = match_jump {
                         let page_height = width * self.aspects[self.page];
                         let y = bounds.center().y * page_height - available.y / 2.0;
@@ -1248,7 +1376,7 @@ impl PdfView {
                             let (area, _) = ui.allocate_exact_size(size, egui::Sense::hover());
                             let left = area.center().x - spread_width / 2.0;
                             let top = area.center().y - height / 2.0;
-                            for (column, index) in ((selected_row * columns)..last).enumerate() {
+                            for (column, index) in rows[selected_row].clone().enumerate() {
                                 let position =
                                     egui::pos2(left + column as f32 * (width + gap), top);
                                 self.paint_page(
@@ -1269,14 +1397,14 @@ impl PdfView {
                 offsets.push(0.0);
                 for row in 0..row_count {
                     let aspect = row_aspect(row);
-                    let width = row_width(aspect);
+                    let width = row_width(row, aspect);
                     widths.push(width);
                     offsets.push(offsets[row] + width * aspect + gap);
                 }
                 let content_height = offsets[row_count] - gap;
                 let content_width = widths
                     .iter()
-                    .map(|&width| spread_width(width))
+                    .enumerate().map(|(row, &width)| spread_width(row, width))
                     .fold(view_width, f32::max);
                 if jump {
                     let row_start = offsets[selected_row];
@@ -1302,17 +1430,19 @@ impl PdfView {
                             .partition_point(|&offset| offset < viewport.max.y)
                             .clamp(first + 1, row_count);
                         if selected_row < first || selected_row >= end {
-                            self.page = first * columns;
+                            self.page = rows[first].start;
                         }
-                        let requested = first.saturating_sub(1) * columns
-                            ..((end + 1) * columns).min(self.page_count);
-                        self.request_pages(requested);
+                        if djvu {
+                            self.request_djvu_pages(rows[first].start..rows[end - 1].end, columns);
+                        } else {
+                            self.request_pages(first.saturating_sub(1) * columns
+                                ..((end + 1) * columns).min(self.page_count));
+                        }
                         for row in first.saturating_sub(1)..end {
                             let width = widths[row];
-                            let left = area.center().x - spread_width(width) / 2.0;
+                            let left = area.center().x - spread_width(row, width) / 2.0;
                             let top = area.top() + offsets[row];
-                            for column in 0..columns {
-                                let index = row * columns + column;
+                            for (column, index) in rows[row].clone().enumerate() {
                                 if let Some(&aspect) = self.aspects.get(index) {
                                     let position =
                                         egui::pos2(left + column as f32 * (width + gap), top);
@@ -1344,7 +1474,7 @@ impl PdfView {
 
 impl super::App {
     pub(super) fn show_document(&mut self, path: &std::path::Path, start_at_end: bool) {
-        let mut document = if crate::decode::is_pdf(path) {
+        let mut document = if crate::decode::is_fixed_page_document(path) {
             PdfView::new(path.to_path_buf(), self.settings.pdf_double_page, self.settings.pdf_continuous)
         } else {
             let path = std::fs::canonicalize(path).map(super::strip_verbatim).unwrap_or_else(|_| path.to_path_buf());
@@ -1368,7 +1498,7 @@ impl super::App {
             listing = all;
             (&listing[..], index)
         };
-        let (images, pdfs, comics) = if crate::decode::is_pdf(path) {
+        let (images, pdfs, comics) = if crate::decode::is_fixed_page_document(path) {
             let mixed = !self.settings.pdf_filter_out;
             (mixed, true, mixed)
         } else if crate::comic_archive::is_comic(path) {
@@ -1378,9 +1508,16 @@ impl super::App {
             (true, !self.settings.pdf_filter_out, !self.settings.comic_filter_out)
         };
         let can_view = |entry: &&crate::files::Entry| {
-            !entry.is_dir && (images && entry.format.is_some()
-                || pdfs && crate::decode::is_pdf(&entry.path)
-                || comics && crate::comic_archive::is_comic(&entry.path))
+            if entry.is_dir {
+                return false;
+            }
+            if crate::decode::is_fixed_page_document(path) && self.settings.pdf_filter_out {
+                return crate::decode::is_pdf(&entry.path) && crate::decode::is_pdf(path)
+                    || crate::decode::is_djvu(&entry.path) && crate::decode::is_djvu(path);
+            }
+            images && entry.format.is_some()
+                || pdfs && crate::decode::is_fixed_page_document(&entry.path)
+                || comics && crate::comic_archive::is_comic(&entry.path)
         };
         let before = &entries[..index];
         let after = &entries[index + 1..];
@@ -1679,7 +1816,7 @@ impl super::App {
                         ui,
                         "pdf_search",
                         "Find",
-                        "Search PDF text (Ctrl+F)",
+                        "Search document text (Ctrl+F)",
                         pdf.find,
                     ) {
                         pdf.toggle_find();

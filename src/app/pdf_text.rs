@@ -170,6 +170,30 @@ impl<'a> Device<'a> for TextDevice {
 }
 
 pub(super) fn index(path: &Path, mut send: impl FnMut(PageText) -> bool) -> Result<(), String> {
+    if crate::decode::is_djvu(path) {
+        let document = crate::djvu::open(path)?;
+        for index in 0..document.page_count() {
+            let mut result = PageText::default();
+            if let Ok(page) = document.page(index) {
+                if let Ok(Some(layer)) = page.text_layer() {
+                    let width = page.display_width().max(1);
+                    let height = page.display_height().max(1);
+                    let layer = layer.transform(page.width(), page.height(), page.rotation(), width, height);
+                    for zone in &layer.zones {
+                        add_djvu_zone(&mut result, zone, width as f32, height as f32);
+                    }
+                    if result.is_empty() {
+                        let bounds = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+                        add_djvu_text(&mut result, &layer.text, bounds);
+                    }
+                }
+            }
+            if !send(result) {
+                break;
+            }
+        }
+        return Ok(());
+    }
     let bytes = std::fs::read(path).map_err(|err| err.to_string())?;
     let pdf = Pdf::new(bytes).map_err(|err| format!("{err:?}"))?;
     let cache = InterpreterCache::new();
@@ -200,4 +224,31 @@ pub(super) fn index(path: &Path, mut send: impl FnMut(PageText) -> bool) -> Resu
         }
     }
     Ok(())
+}
+
+fn add_djvu_zone(result: &mut PageText, zone: &djvu_rs::TextZone, width: f32, height: f32) {
+    if zone.children.is_empty() || zone.kind == djvu_rs::text::TextZoneKind::Word {
+        let x = zone.rect.x as f32 / width;
+        let y = zone.rect.y as f32 / height;
+        let bounds = Rect::from_min_max(
+            pos2(x, y),
+            pos2(x + zone.rect.width as f32 / width, y + zone.rect.height as f32 / height),
+        ).intersect(Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+        add_djvu_text(result, &zone.text, bounds);
+    } else {
+        for child in &zone.children {
+            add_djvu_zone(result, child, width, height);
+        }
+    }
+}
+
+fn add_djvu_text(result: &mut PageText, text: &str, bounds: Rect) {
+    let text = normalize(&text.replace(|ch: char| ch.is_control(), " "));
+    if text.is_empty() || !bounds.is_positive() {
+        return;
+    }
+    result.space();
+    let start = result.text.len();
+    result.text.push_str(&text);
+    result.glyphs.push(GlyphSpan { bytes: start..result.text.len(), bounds });
 }

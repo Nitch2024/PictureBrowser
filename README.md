@@ -1,6 +1,6 @@
 # Picture Browser
 
-Picture Browser is an experimental, fast, lightweight (25.1 MB) image viewer, PDF/CBZ/CBR reader, and file browser inspired by ACDSee, XnView, Perfect Viewer, Sumatra PDF, and many others. It can't compete with those apps on features, but it's free, open source, and does everything I need for everyday browsing, quick edits, and batch conversion.
+Picture Browser is an experimental, fast, lightweight (25.7 MB) image viewer, PDF/DjVu/CBZ/CBR reader, and file browser inspired by ACDSee, XnView, Perfect Viewer, Sumatra PDF, and many others. It can't compete with those apps on features, but it's free, open source, and does everything I need for everyday browsing, quick edits, and batch conversion.
 
 It's written in Rust with egui and built around Windows Explorer integration.
 
@@ -30,13 +30,13 @@ It's written in Rust with egui and built around Windows Explorer integration.
 - Copy the displayed image to the clipboard. Rotate it 90° in either direction, flip horizontally or vertically, crop a selected area, resize with optional aspect-ratio locking, or adjust brightness, contrast, gamma, and saturation.
 - Undo edits or save them in place. If the source format is read-only, saving opens a Save As dialog. The viewer prompts about unsaved changes when leaving an edited image.
 
-### View PDFs
+### View PDFs and DjVu documents
 
 - Browse PDFs with thumbnails from their first nonblank page.
-- Open a read-only PDF from the file list, **File > Open**, or the command line.
+- Open a read-only PDF or DjVu (`.djvu`, `.djv`) from the file list, **File > Open**, or the command line. DjVu uses the PDF reader’s toolbar and layout settings.
 - Use the toolbar to jump to a page, choose single or double pages, toggle continuous scrolling, and fit pages to the window. Layout and scrolling preferences persist between sessions.
 - Press **Ctrl+F** to search the document text layer. Matches appear in yellow. Use **Next**, **Previous**, or **F3** to navigate between occurrences.
-- Under **Options > PDF/CBZ > PDF**, toggle **Show gaps between pages** or enable **Load previous/next** to open the adjacent viewable file in the browser’s sort order when you press an arrow key at the first or last spread.
+- Under **Options > PDF/CBZ > PDF / DjVu**, toggle **Show gaps between pages** or enable **Load previous/next** to open the adjacent viewable file in the browser’s sort order when you press an arrow key at the first or last spread.
 
 ### Read comics
 
@@ -65,7 +65,7 @@ The Options dialog controls browser layout, thumbnail appearance, viewer startup
 
 ## Download
 
-Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.6/PictureBrowser.exe) for 64-bit Windows (25.1 MB).
+Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.7/PictureBrowser.exe) for 64-bit Windows (25.7 MB).
 
 ## Build and run on Windows
 

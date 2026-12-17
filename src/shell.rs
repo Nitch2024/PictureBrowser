@@ -280,7 +280,7 @@ pub fn set_file_associations() -> Result<Vec<String>, String> {
     set_registry_string(CAPABILITIES, "ApplicationDescription", OsStr::new("Browse, view, and edit images."))?;
     let associations = format!(r"{CAPABILITIES}\FileAssociations");
     let mut claimed = Vec::new();
-    const EXTRA: &[&str] = &["pdf", "cbz", "cbr"];
+    const EXTRA: &[&str] = &["pdf", "djvu", "djv", "cbz", "cbr"];
     let groups = crate::decode::Format::EXTENSIONS
         .iter()
         .map(|(extensions, _)| *extensions)

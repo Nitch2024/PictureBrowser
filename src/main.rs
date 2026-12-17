@@ -5,6 +5,7 @@ mod avif;
 mod comic_archive;
 mod comic_filters;
 mod decode;
+mod djvu;
 #[cfg(windows)]
 mod default_picker;
 mod files;
