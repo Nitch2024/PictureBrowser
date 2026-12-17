@@ -218,8 +218,7 @@ impl Renderer {
                 pending = next.into();
                 continue;
             };
-            let result = document.page(request.index).map_err(|error| error.to_string())
-                .and_then(|page| crate::djvu::render(&page, MAX_PAGE_PIXELS as u32, MAX_PAGE_PIXELS as u32))
+            let result = crate::djvu::render(&document, request.index, MAX_PAGE_PIXELS as u32, MAX_PAGE_PIXELS as u32)
                 .map(|image| super::to_color_image(&image));
             if !send(PageEvent::Rendered(request, None, result)) {
                 return Ok(());

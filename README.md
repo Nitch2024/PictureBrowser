@@ -1,6 +1,6 @@
 # Picture Browser
 
-Picture Browser is an experimental, fast, lightweight (25.7 MB) image viewer, PDF/DjVu/CBZ/CBR reader, and file browser inspired by ACDSee, XnView, Perfect Viewer, Sumatra PDF, and many others. It can't compete with those apps on features, but it's free, open source, and does everything I need for everyday browsing, quick edits, and batch conversion.
+Picture Browser is an experimental, fast, lightweight (25.8 MB) image viewer, PDF/DjVu/CBZ/CBR reader, and file browser inspired by ACDSee, XnView, Perfect Viewer, Sumatra PDF, and many others. It can't compete with those apps on features, but it's free, open source, and does everything I need for everyday browsing, quick edits, and batch conversion.
 
 It's written in Rust with egui and built around Windows Explorer integration.
 
@@ -65,7 +65,7 @@ The Options dialog controls browser layout, thumbnail appearance, viewer startup
 
 ## Download
 
-Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.7/PictureBrowser.exe) for 64-bit Windows (25.7 MB).
+Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.8/PictureBrowser.exe) for 64-bit Windows (25.8 MB).
 
 ## Build and run on Windows
 
