@@ -218,7 +218,8 @@ impl Renderer {
                 pending = next.into();
                 continue;
             };
-            let result = crate::djvu::render(&document, request.index, MAX_PAGE_PIXELS as u32, MAX_PAGE_PIXELS as u32)
+            let side = crate::djvu::VIEW_MAX_SIDE;
+            let result = crate::djvu::render(&document, request.index, side, side)
                 .map(|image| super::to_color_image(&image));
             if !send(PageEvent::Rendered(request, None, result)) {
                 return Ok(());

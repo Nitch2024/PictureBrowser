@@ -180,7 +180,7 @@ pub(super) fn index(path: &Path, mut send: impl FnMut(PageText) -> bool) -> Resu
                     let height = page.display_height().max(1);
                     let layer = layer.transform(page.width(), page.height(), page.rotation(), width, height);
                     for zone in &layer.zones {
-                        add_djvu_zone(&mut result, zone, width as f32, height as f32);
+                        add_djvu_zone(&mut result, zone, &page);
                     }
                     if result.is_empty() {
                         let bounds = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -226,18 +226,13 @@ pub(super) fn index(path: &Path, mut send: impl FnMut(PageText) -> bool) -> Resu
     Ok(())
 }
 
-fn add_djvu_zone(result: &mut PageText, zone: &djvu_rs::TextZone, width: f32, height: f32) {
+fn add_djvu_zone(result: &mut PageText, zone: &djvu_rs::TextZone, page: &djvu_rs::Page<'_>) {
     if zone.children.is_empty() || zone.kind == djvu_rs::text::TextZoneKind::Word {
-        let x = zone.rect.x as f32 / width;
-        let y = zone.rect.y as f32 / height;
-        let bounds = Rect::from_min_max(
-            pos2(x, y),
-            pos2(x + zone.rect.width as f32 / width, y + zone.rect.height as f32 / height),
-        ).intersect(Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+        let bounds = crate::djvu::text_bounds(page, &zone.rect);
         add_djvu_text(result, &zone.text, bounds);
     } else {
         for child in &zone.children {
-            add_djvu_zone(result, child, width, height);
+            add_djvu_zone(result, child, page);
         }
     }
 }

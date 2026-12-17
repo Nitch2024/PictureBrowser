@@ -65,7 +65,7 @@ The Options dialog controls browser layout, thumbnail appearance, viewer startup
 
 ## Download
 
-Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.8/PictureBrowser.exe) for 64-bit Windows (25.8 MB).
+Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.9/PictureBrowser.exe) for 64-bit Windows (25.8 MB).
 
 ## Build and run on Windows
 
