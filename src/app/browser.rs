@@ -2,7 +2,6 @@
 use super::*;
 use crate::settings::{Settings, ViewMode, COLUMN_NAMES};
 use egui::{Align, Align2, FontId, Key, Sense};
-use std::time::Duration;
 
 const ROW_H: f32 = 17.0;
 const NAME_FONT: f32 = 12.5;
@@ -148,7 +147,6 @@ impl App {
         if self.settings.show_status {
             egui::TopBottomPanel::bottom("status").frame(egui::Frame::new().fill(FACE).inner_margin(egui::Margin::symmetric(2, 2))).show(ctx, |ui| self.browser_status(ui));
         }
-        self.poll_folder(ctx);
         let pos = self.settings.preview_pos;
         let show_preview = self.settings.show_preview && !(self.settings.hide_preview_in_thumbs && self.settings.view == ViewMode::Thumbnails);
         let frame = egui::Frame::new().fill(FACE).inner_margin(egui::Margin::same(2));
@@ -225,7 +223,9 @@ impl App {
             self.file_list(&mut child);
             ui.allocate_rect(r, Sense::hover());
         });
-        self.update_preview_request(ctx);
+        if show_preview {
+            self.request_preview();
+        }
     }
 
     fn path_box(&mut self, ui: &mut egui::Ui) {
@@ -419,21 +419,11 @@ impl App {
         status_bar(ui, &parts, &[190.0, 150.0]);
     }
 
-    fn update_preview_request(&mut self, ctx: &egui::Context) {
-        if !self.settings.show_preview || !self.settings.auto_preview {
-            return;
-        }
-        if let Some((p, t)) = &self.preview_wanted {
-            let wait = Duration::from_millis(self.settings.preview_delay_ms as u64);
-            if t.elapsed() >= wait {
-                if !self.previews.contains_key(p) {
-                    self.previews.insert(p.clone(), Slot::Pending);
-                    self.loader.request_thumb(p.clone(), ThumbKind::Preview, 640, 480);
-                }
-                self.preview_wanted = None;
-            } else {
-                ctx.request_repaint_after(wait - t.elapsed());
-            }
+    fn request_preview(&mut self) {
+        let Some(path) = self.focused_path().filter(|p| decode::is_image(p)) else { return };
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.previews.entry(path.clone()) {
+            slot.insert(Slot::Pending);
+            self.loader.request_thumb(path, ThumbKind::Preview, 640, 480);
         }
     }
 
@@ -448,16 +438,16 @@ impl App {
             painter.text(inner.center(), Align2::CENTER_CENTER, "Preview", FontId::proportional(12.0), MUTED);
             return;
         };
-        match self.previews.get(&path) {
+        let preview = self.previews.get(&path);
+        let slot = match (preview, self.thumbs.get(&path)) {
+            (Some(Slot::Ready(_)), _) => preview,
+            (_, Some(thumb @ Slot::Ready(_))) => Some(thumb),
+            _ => preview,
+        };
+        match slot {
             Some(Slot::Ready(tex)) => {
                 let s = tex.size_vec2();
-                let k = match self.settings.preview_size {
-                    1 => 1.0,
-                    2 => 0.5,
-                    3 => 0.25,
-                    4 => 0.125,
-                    _ => (inner.width() / s.x).min(inner.height() / s.y).min(1.0),
-                };
+                let k = (inner.width() / s.x).min(inner.height() / s.y).min(1.0);
                 let rect = Rect::from_center_size(inner.center(), s * k);
                 painter.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
             }
@@ -466,9 +456,6 @@ impl App {
             }
             _ => {
                 painter.text(inner.center(), Align2::CENTER_CENTER, "Loading...", FontId::proportional(12.0), MUTED);
-                if self.preview_wanted.is_none() && !self.previews.contains_key(&path) {
-                    self.preview_wanted = Some((path, Instant::now()));
-                }
             }
         }
     }
@@ -631,13 +618,16 @@ impl App {
                 ui.close_menu();
             }
             if cfg!(windows) && e.format.is_some() {
-                if ui.button("Edit").clicked() {
+                if ui.button(self.edit_menu_label()).clicked() {
                     ui.close_menu();
                     self.open_in_editor(&e.path);
                 }
             } else if !e.is_dir && ui.button("Open with default program").clicked() {
                 open_with_shell(&e.path);
                 ui.close_menu();
+            }
+            if e.format.is_some() {
+                self.quick_save_menu(ui, &e.path);
             }
             ui.separator();
             if e.format.is_some() && ui.button("Batch Convert...").clicked() {
@@ -671,14 +661,6 @@ impl App {
         ui.painter_at(tr).galley(Pos2::new(tr.left() + 2.0, rect.center().y - galley.size().y / 2.0), galley, fg);
         if self.focus == Some(i) {
             focus_rect(ui.painter(), tr);
-        }
-    }
-
-    fn request_props(&mut self, i: usize) {
-        let e = &self.entries[i];
-        if e.format.is_some() && e.props.is_empty() && !self.thumbs.contains_key(&e.path) {
-            self.thumbs.insert(e.path.clone(), Slot::Pending);
-            self.loader.request_thumb(e.path.clone(), ThumbKind::Thumb, self.settings.thumb_w * 2, self.settings.thumb_h * 2);
         }
     }
 
@@ -767,7 +749,6 @@ impl App {
             }
             for i in range {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(total_w.max(ui.available_width()), ROW_H), Sense::click_and_drag());
-                self.request_props(i);
                 let (bg, fg) = self.row_colors(i);
                 let e = &self.entries[i];
                 let label_only = self.selected.contains(&i) && !self.settings.full_row_select;
@@ -1139,6 +1120,16 @@ fn xn_thumb_cell(p: &egui::Painter, cell: Rect, e: &files::Entry, pic: Option<&S
             }
             p.rect_filled(framed, 0.0, edge);
             p.image(tex.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+        }
+        _ if e.is_dir => {
+            if let Some(tex) = skin::folder_thumbnail(p.ctx()) {
+                let size = tex.size_vec2();
+                let scale = (area.width() / size.x).min(area.height() / size.y);
+                let rect = Rect::from_center_size(area.center(), size * scale);
+                p.image(tex.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            } else {
+                painted_folder_icon(p, area);
+            }
         }
         _ => {
             let side = area.height().min(area.width()).min(64.0);

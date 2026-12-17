@@ -2,7 +2,7 @@ use super::pdf_text::{self, normalize, PageText, TextMatch};
 use crate::comic_archive::ComicArchive;
 use crate::comic_filters::ComicOptions;
 use egui::{Color32, Key, TextureHandle, Vec2};
-use hayro::hayro_interpret::InterpreterSettings;
+use hayro::hayro_interpret::{InterpreterSettings, TransformExt};
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
 use hayro::{PixmapSettings, RenderCache, RenderSettings};
@@ -65,10 +65,85 @@ impl ComicSpread {
     }
 }
 
+struct WebLink {
+    bounds: egui::Rect,
+    url: url::Url,
+}
+
+fn page_web_links(page: &hayro::hayro_syntax::page::Page<'_>) -> Vec<WebLink> {
+    use hayro::hayro_syntax::object::{Array, Dict, Name, Rect, String as PdfString};
+
+    let Some(annotations) = page.raw().get::<Array>(b"Annots") else { return Vec::new() };
+    let (width, height) = page.render_dimensions();
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return Vec::new();
+    }
+    let transform = page.initial_transform(true).to_kurbo();
+    let page_bounds = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+    annotations.filter_iter::<Dict>().filter_map(|annotation| {
+        if annotation.get::<Name>(b"Subtype")?.as_ref() != b"Link"
+            || annotation.get::<i32>(b"F").unwrap_or(0) & (2 | 32) != 0
+        {
+            return None;
+        }
+        let action = annotation.get::<Dict>(b"A")?;
+        if action.get::<Name>(b"S")?.as_ref() != b"URI" {
+            return None;
+        }
+        let uri = action.get::<PdfString>(b"URI")?;
+        let url = url::Url::parse(std::str::from_utf8(uri.as_bytes()).ok()?).ok()?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        let rect = annotation.get::<Rect>(b"Rect")?;
+        let rect = transform.transform_rect_bbox(hayro::kurbo::Rect::new(
+            rect.x0, rect.y0, rect.x1, rect.y1,
+        ));
+        let bounds = egui::Rect::from_min_max(
+            egui::pos2(rect.x0 as f32 / width, rect.y0 as f32 / height),
+            egui::pos2(rect.x1 as f32 / width, rect.y1 as f32 / height),
+        ).intersect(page_bounds);
+        bounds.is_positive().then_some(WebLink { bounds, url })
+    }).collect()
+}
+
 enum PageEvent {
-    Open(Vec<f32>),
+    Open { aspects: Vec<f32>, web_links: Vec<Vec<WebLink>> },
     Rendered(PageRequest, Option<f32>, Result<egui::ColorImage, String>),
     Failed(String),
+}
+
+#[cfg(test)]
+#[test]
+fn pdf_web_link_uses_page_coordinates_and_ignores_local_files() {
+    use std::io::Write;
+
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 400] /Annots [4 0 R 5 0 R] >>",
+        "<< /Subtype /Link /Rect [20 280 100 360] /A << /S /URI /URI (https://example.com/) >> >>",
+        "<< /Subtype /Link /Rect [20 20 100 40] /A << /S /URI /URI (file:///example) >> >>",
+    ];
+    let mut bytes = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        writeln!(bytes, "{} 0 obj\n{object}\nendobj", i + 1).unwrap();
+    }
+    let xref = bytes.len();
+    writeln!(bytes, "xref\n0 {}\n0000000000 65535 f ", objects.len() + 1).unwrap();
+    for offset in offsets {
+        writeln!(bytes, "{offset:010} 00000 n ").unwrap();
+    }
+    writeln!(bytes, "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF", objects.len() + 1).unwrap();
+
+    let document = Pdf::new(bytes).unwrap();
+    let page = document.pages().iter().next().unwrap();
+    let links = page_web_links(page);
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].url.as_str(), "https://example.com/");
+    assert_eq!(links[0].bounds, egui::Rect::from_min_max(egui::pos2(0.1, 0.1), egui::pos2(0.5, 0.3)));
 }
 
 struct Renderer {
@@ -88,7 +163,7 @@ impl Renderer {
             };
             let work = || -> Result<(), String> {
                 let mut archive = ComicArchive::open(&path)?;
-                if !send(PageEvent::Open(vec![0.0; archive.len()])) {
+                if !send(PageEvent::Open { aspects: vec![0.0; archive.len()], web_links: Vec::new() }) {
                     return Ok(());
                 }
                 let mut pending = VecDeque::new();
@@ -190,7 +265,8 @@ impl Renderer {
                         }
                     })
                     .collect();
-                if !send(PageEvent::Open(aspects)) {
+                let web_links = pages_in_document.iter().map(page_web_links).collect();
+                if !send(PageEvent::Open { aspects, web_links }) {
                     return Ok(());
                 }
 
@@ -268,6 +344,11 @@ enum SearchEvent {
     Finished(Result<(), String>),
 }
 
+enum DocumentAction {
+    Close,
+    OpenNeighbor { forward: bool },
+}
+
 pub(super) struct PdfView {
     pub(super) path: PathBuf,
     comic: Option<ComicOptions>,
@@ -276,7 +357,9 @@ pub(super) struct PdfView {
     renderer: Option<Renderer>,
     page: usize,
     page_count: usize,
+    start_at_end: bool,
     aspects: Vec<f32>,
+    web_links: Vec<Vec<WebLink>>,
     pages: HashMap<usize, Result<TextureHandle, String>>,
     wanted: std::ops::Range<usize>,
     comic_requests: Vec<PageRequest>,
@@ -311,7 +394,9 @@ impl PdfView {
             renderer: None,
             page: 0,
             page_count: 0,
+            start_at_end: false,
             aspects: Vec::new(),
+            web_links: Vec::new(),
             pages: HashMap::new(),
             wanted: 0..0,
             comic_requests: Vec::new(),
@@ -369,9 +454,17 @@ impl PdfView {
         });
         for event in renderer.results.try_iter() {
             match event {
-                PageEvent::Open(aspects) => {
+                PageEvent::Open { aspects, web_links } => {
                     self.page_count = aspects.len();
-                    self.page = self.page.min(self.page_count.saturating_sub(1));
+                    self.web_links = web_links;
+                    let last_page = self.page_count.saturating_sub(1);
+                    if std::mem::take(&mut self.start_at_end) {
+                        self.page = last_page;
+                        self.jump = true;
+                        self.comic_backwards = self.comic.is_some();
+                    } else {
+                        self.page = self.page.min(last_page);
+                    }
                     if self.aspects.len() != aspects.len() || self.comic.is_none() {
                         self.aspects = aspects;
                     }
@@ -537,29 +630,31 @@ impl PdfView {
         self.jump = true;
     }
 
-    fn step(&mut self, forward: bool) {
-        if let Some(options) = self.comic {
-            let page = if forward {
+    fn step_target(&self, forward: bool) -> Option<usize> {
+        let page = if let Some(options) = self.comic {
+            if forward {
                 self.page + self.comic_spread_len(self.page, options)
             } else {
-                let Some(previous) = self.previous_comic_page(self.page, options) else {
-                    return;
-                };
-                previous
-            };
-            self.go(page);
-            return;
-        }
-        let start = self.page / self.columns * self.columns;
-        let page = if forward {
-            start + self.columns
+                self.previous_comic_page(self.page, options)?
+            }
         } else {
-            start.saturating_sub(self.columns)
+            let start = self.page / self.columns * self.columns;
+            if forward {
+                start + self.columns
+            } else {
+                start.checked_sub(self.columns)?
+            }
         };
-        self.go(page);
+        (page < self.page_count).then_some(page)
     }
 
-    fn keys(&mut self, ctx: &egui::Context) -> bool {
+    fn step(&mut self, forward: bool) -> bool {
+        let Some(page) = self.step_target(forward) else { return false };
+        self.go(page);
+        true
+    }
+
+    fn keys(&mut self, ctx: &egui::Context, load_neighbors: bool) -> Option<DocumentAction> {
         if self.comic.is_none()
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, Key::F))
         {
@@ -570,14 +665,14 @@ impl PdfView {
             if self.find {
                 self.find = false;
             } else {
-                return true;
+                return Some(DocumentAction::Close);
             }
         }
         if self.find && ctx.input(|input| input.key_pressed(Key::F3)) {
             self.next_match(ctx.input(|input| input.modifiers.shift));
         }
         if !ctx.wants_keyboard_input() {
-            ctx.input(|input| {
+            return ctx.input(|input| {
                 if input.modifiers.alt {
                     if let Some(comic) = &mut self.comic {
                         if input.key_pressed(Key::Num1) {
@@ -588,7 +683,7 @@ impl PdfView {
                             comic.auto_dual = true;
                             self.jump = true;
                         }
-                        return;
+                        return None;
                     }
                     if input.key_pressed(Key::Num1) {
                         self.set_columns(1);
@@ -599,18 +694,19 @@ impl PdfView {
                     if input.key_pressed(Key::C) {
                         self.toggle_continuous();
                     }
-                    return;
+                    return None;
                 }
                 let rtl = self.comic.is_some_and(|comic| comic.right_to_left);
-                if input.key_pressed(Key::PageUp)
-                    || input.key_pressed(if rtl { Key::ArrowRight } else { Key::ArrowLeft })
-                {
-                    self.step(false);
-                }
-                if input.key_pressed(Key::PageDown)
-                    || input.key_pressed(if rtl { Key::ArrowLeft } else { Key::ArrowRight })
-                {
-                    self.step(true);
+                for (forward, arrow, page_key) in [
+                    (false, if rtl { Key::ArrowRight } else { Key::ArrowLeft }, Key::PageUp),
+                    (true, if rtl { Key::ArrowLeft } else { Key::ArrowRight }, Key::PageDown),
+                ] {
+                    let arrow_pressed = input.key_pressed(arrow);
+                    if arrow_pressed || input.key_pressed(page_key) {
+                        if !self.step(forward) && arrow_pressed && input.modifiers.is_none() && load_neighbors && self.page_count > 0 {
+                            return Some(DocumentAction::OpenNeighbor { forward });
+                        }
+                    }
                 }
                 if input.key_pressed(Key::Home) {
                     self.go(0);
@@ -624,9 +720,10 @@ impl PdfView {
                 if input.key_pressed(Key::Minus) {
                     self.zoom_by(0.8);
                 }
+                None
             });
         }
-        false
+        None
     }
 
     fn search_bar(&mut self, ctx: &egui::Context) {
@@ -794,6 +891,26 @@ impl PdfView {
                                 rect.min + bounds.max.to_vec2() * rect.size(),
                             );
                             painter.image(texture.id(), target, *bounds, color);
+                        }
+                    }
+                }
+                if let Some(links) = self.web_links.get(index) {
+                    for (link_index, link) in links.iter().enumerate() {
+                        let hit_area = egui::Rect::from_min_max(
+                            rect.min + link.bounds.min.to_vec2() * rect.size(),
+                            rect.min + link.bounds.max.to_vec2() * rect.size(),
+                        ).intersect(ui.clip_rect());
+                        if !hit_area.is_positive() {
+                            continue;
+                        }
+                        let response = ui.interact(
+                            hit_area,
+                            ui.id().with(("pdf web link", &self.path, index, link_index)),
+                            egui::Sense::click(),
+                        ).on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(link.url.as_str());
+                        if response.clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(link.url.as_str()));
                         }
                     }
                 }
@@ -1226,6 +1343,68 @@ impl PdfView {
 }
 
 impl super::App {
+    pub(super) fn show_document(&mut self, path: &std::path::Path, start_at_end: bool) {
+        let mut document = if crate::decode::is_pdf(path) {
+            PdfView::new(path.to_path_buf(), self.settings.pdf_double_page, self.settings.pdf_continuous)
+        } else {
+            let path = std::fs::canonicalize(path).map(super::strip_verbatim).unwrap_or_else(|_| path.to_path_buf());
+            let options = self.settings.comic_options(&path);
+            PdfView::comic(path, options)
+        };
+        document.start_at_end = start_at_end;
+        self.pdf = Some(document);
+        self.mode = super::Mode::Pdf;
+    }
+
+    pub(super) fn adjacent_viewable(&self, path: &std::path::Path, forward: bool, wrap: bool) -> Option<PathBuf> {
+        let folder = path.parent()?;
+        let listing;
+        let (entries, index) = if let Some(&index) = self.index_of.get(path) {
+            (&self.entries[..], index)
+        } else {
+            let mut all = crate::files::list(folder, self.settings.show_hidden, false).ok()?;
+            crate::files::sort(&mut all, self.settings.sort_by, self.settings.sort_reverse);
+            let index = all.iter().position(|entry| entry.path == path)?;
+            listing = all;
+            (&listing[..], index)
+        };
+        let (images, pdfs, comics) = if crate::decode::is_pdf(path) {
+            let mixed = !self.settings.pdf_filter_out;
+            (mixed, true, mixed)
+        } else if crate::comic_archive::is_comic(path) {
+            let mixed = !self.settings.comic_filter_out;
+            (mixed, mixed, true)
+        } else {
+            (true, !self.settings.pdf_filter_out, !self.settings.comic_filter_out)
+        };
+        let can_view = |entry: &&crate::files::Entry| {
+            !entry.is_dir && (images && entry.format.is_some()
+                || pdfs && crate::decode::is_pdf(&entry.path)
+                || comics && crate::comic_archive::is_comic(&entry.path))
+        };
+        let before = &entries[..index];
+        let after = &entries[index + 1..];
+        let neighbor = if forward {
+            after.iter().find(can_view).or_else(|| wrap.then(|| before.iter().find(can_view)).flatten())
+        } else {
+            before.iter().rev().find(can_view).or_else(|| wrap.then(|| after.iter().rev().find(can_view)).flatten())
+        };
+        neighbor.map(|entry| entry.path.clone())
+    }
+
+    fn open_document_neighbor(&mut self, forward: bool) {
+        let Some(document) = &self.pdf else { return };
+        let Some(path) = self.adjacent_viewable(&document.path, forward, false) else { return };
+        if crate::decode::is_paged_document(&path) {
+            self.show_document(&path, !forward);
+            return;
+        }
+        let (fullscreen, on_top) = (self.fullscreen, self.on_top);
+        self.open_viewer_at(&path);
+        self.fullscreen = fullscreen;
+        self.on_top = on_top;
+    }
+
     pub(super) fn pdf_view(&mut self, ctx: &egui::Context) {
         use super::{Dialog, Mode};
         if let Some(pdf) = &mut self.pdf {
@@ -1244,26 +1423,37 @@ impl super::App {
                 self.fullscreen ^= true;
             }
             let close = ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Q));
-            if close || self.pdf.as_mut().is_some_and(|pdf| pdf.keys(ctx)) {
-                if self.fullscreen && !close {
-                    self.fullscreen = false;
-                } else {
-                    self.back_to_browser();
-                }
+            let action = if close {
+                Some(DocumentAction::Close)
+            } else {
+                self.pdf.as_mut().and_then(|pdf| {
+                    let load_neighbors = if pdf.comic.is_some() {
+                        self.settings.comic_load_neighbors
+                    } else {
+                        self.settings.pdf_load_neighbors
+                    };
+                    pdf.keys(ctx, load_neighbors)
+                })
+            };
+            match action {
+                Some(DocumentAction::Close) if self.fullscreen && !close => self.fullscreen = false,
+                Some(DocumentAction::Close) => self.back_to_browser(),
+                Some(DocumentAction::OpenNeighbor { forward }) => self.open_document_neighbor(forward),
+                None => {}
             }
         }
         if self.mode == Mode::Pdf {
             self.viewer_chrome(ctx, ctx.screen_rect().size());
         }
         if let Some(pdf) = &mut self.pdf {
+            if pdf.renderer.is_none() {
+                pdf.pump(ctx);
+            }
             if let Some(options) = pdf.comic {
                 self.settings.comic = ComicOptions {
                     right_to_left: self.settings.comic.right_to_left,
                     ..options
                 };
-                if pdf.renderer.is_none() {
-                    pdf.pump(ctx);
-                }
                 pdf.comic_content(ctx, self.fullscreen, options);
             } else {
                 self.settings.pdf_double_page = pdf.columns == 2;

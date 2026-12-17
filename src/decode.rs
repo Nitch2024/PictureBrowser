@@ -129,6 +129,23 @@ fn depth_of(ct: image::ColorType) -> &'static str {
     }
 }
 
+pub fn image_properties(path: &Path) -> Result<String, String> {
+    let format = Format::from_path(path).ok_or("not an image file")?;
+    if let Some(format_hint) = format.image_format() {
+        if let Ok(mut reader) = image::ImageReader::open(path).and_then(|reader| reader.with_guessed_format()) {
+            if reader.format().is_none() {
+                reader.set_format(format_hint);
+            }
+            if let Ok(decoder) = reader.into_decoder() {
+                let (width, height) = decoder.dimensions();
+                let depth = depth_of(decoder.color_type());
+                return Ok(format!("{width}x{height}x{depth}"));
+            }
+        }
+    }
+    decode_thumb(path, 1, 1).map(|(_, props)| props)
+}
+
 pub fn decode_full(path: &Path) -> Result<Decoded, String> {
     let format = Format::from_path(path).ok_or_else(|| "not an image file".to_string())?;
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
@@ -185,6 +202,7 @@ fn decode_bytes(path: &Path, bytes: &[u8], format: Format, animate: bool) -> Res
     let primary: Result<Decoded, String> = match format {
         Format::Avif => crate::avif::decode(bytes).map(|i| one(i, "16M+", "rav1d (Rust AV1)")),
         Format::Heic => crate::wic::decode(path).map(|i| one(i, "16M", "Windows HEIF codec")),
+        Format::Pcx => decode_pcx(bytes).map(|(img, depth)| one(img, depth, "pcx (Rust)")),
         Format::Jxl => (|| {
             let dec = jxl_oxide::integration::JxlDecoder::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
             let ct = dec.color_type();
@@ -226,6 +244,38 @@ fn decode_bytes(path: &Path, bytes: &[u8], format: Format, animate: bool) -> Res
             Ok(img) if format != Format::Heic => Ok(one(img, "16M+", "Windows imaging codec")),
             _ => Err(first),
         },
+    }
+}
+
+fn decode_pcx(bytes: &[u8]) -> Result<(RgbaImage, &'static str), String> {
+    let mut reader = pcx::Reader::from_mem(bytes).map_err(|err| err.to_string())?;
+    let (width, height) = reader.dimensions();
+    let (width, height) = (u32::from(width), u32::from(height));
+    let mut limits = image::Limits::default();
+    limits.reserve(u64::from(width) * u64::from(height) * 4).map_err(|err| err.to_string())?;
+    let mut image = RgbaImage::new(width, height);
+    if let Some(colors) = reader.palette_length() {
+        let mut palette = [0; 256 * 3];
+        reader.get_palette(&mut palette).map_err(|err| err.to_string())?;
+        let mut indices = vec![0; width as usize];
+        for row in image.rows_mut() {
+            reader.next_row_paletted(&mut indices).map_err(|err| err.to_string())?;
+            for (pixel, &index) in row.zip(&indices) {
+                let offset = usize::from(index) * 3;
+                *pixel = image::Rgba([palette[offset], palette[offset + 1], palette[offset + 2], 255]);
+            }
+        }
+        let depth = match colors { 2 => "2", 4 => "4", 8 => "8", 16 => "16", _ => "256" };
+        Ok((image, depth))
+    } else {
+        let mut rgb = vec![0; width as usize * 3];
+        for row in image.rows_mut() {
+            reader.next_row_rgb(&mut rgb).map_err(|err| err.to_string())?;
+            for (pixel, color) in row.zip(rgb.chunks_exact(3)) {
+                *pixel = image::Rgba([color[0], color[1], color[2], 255]);
+            }
+        }
+        Ok((image, "16M"))
     }
 }
 

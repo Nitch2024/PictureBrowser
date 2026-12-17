@@ -123,6 +123,7 @@ enum Dialog {
     Resize { spec: crate::imgedit::ResizeSpec, size: (u32, u32) },
     AdjustImage { adjust: crate::imgedit::Adjust, base: Box<image::RgbaImage>, shown: Option<crate::imgedit::Adjust> },
     SaveEdit { path: PathBuf, how: edit::Leave },
+    QuickSave { source: PathBuf, format: crate::imgedit::SaveFormat },
     About,
     Help,
     Keys,
@@ -157,8 +158,8 @@ pub struct App {
     loader: Loader,
     thumbs: HashMap<PathBuf, Slot>,
     previews: HashMap<PathBuf, Slot>,
-    preview_wanted: Option<(PathBuf, Instant)>,
     images: Vec<PathBuf>,
+    navigate_folder: bool,
     current: usize,
     ticket: u64,
     cache: HashMap<PathBuf, ViewImage>,
@@ -173,8 +174,6 @@ pub struct App {
     on_top: bool,
     on_top_applied: bool,
     dialog: Dialog,
-    last_poll: Instant,
-    folder_stamp: Option<std::time::SystemTime>,
     screenshot: Option<PathBuf>,
     frames_drawn: u32,
     shot_requested: bool,
@@ -224,6 +223,10 @@ impl App {
                         "column_autowidth" => settings.column_autowidth = on,
                         "gridlines" => settings.gridlines = on,
                         "pdf_show_gaps" => settings.pdf_show_gaps = on,
+                        "pdf_load_neighbors" => settings.pdf_load_neighbors = on,
+                        "comic_load_neighbors" => settings.comic_load_neighbors = on,
+                        "pdf_filter_out" => settings.pdf_filter_out = on,
+                        "comic_filter_out" => settings.comic_filter_out = on,
                         "full_row_select" => settings.full_row_select = on,
                         _ => {}
                     }
@@ -282,8 +285,8 @@ impl App {
             loader,
             thumbs: HashMap::new(),
             previews: HashMap::new(),
-            preview_wanted: None,
             images: Vec::new(),
+            navigate_folder: false,
             current: 0,
             ticket: 0,
             cache: HashMap::new(),
@@ -298,8 +301,6 @@ impl App {
             on_top: false,
             on_top_applied: false,
             dialog: Dialog::None,
-            last_poll: Instant::now(),
-            folder_stamp: None,
             screenshot,
             frames_drawn: 0,
             shot_requested: false,
@@ -323,12 +324,12 @@ impl App {
             app.handed = crate::instance::listen(cc.egui_ctx.clone(), app.startup_mode.clone());
         }
         if let Ok(v) = std::env::var("PICTURE_BROWSER_OPEN") {
-            let (what, tab) = v.split_once(':').map(|(a, b)| (a.to_string(), b.parse().unwrap_or(0))).unwrap_or((v.clone(), 0));
+            let (what, category) = v.split_once(':').map(|(a, b)| (a.to_string(), b.parse().unwrap_or(0))).unwrap_or((v.clone(), 0));
             match what.as_str() {
                 "options" => {
                     app.open_options();
                     if let Dialog::Options(s) = &mut app.dialog {
-                        s.tab = tab;
+                        s.category = category;
                     }
                 }
                 "keys" => app.dialog = Dialog::Keys,
@@ -362,7 +363,16 @@ impl App {
         self.loader.new_generation();
         self.thumbs.clear();
         self.previews.clear();
-        self.entries = files::list(&self.folder, self.settings.show_hidden, self.settings.images_only).unwrap_or_default();
+        let mut entries = files::list(&self.folder, self.settings.show_hidden, self.settings.images_only).unwrap_or_default();
+        for entry in &mut entries {
+            if let Some(&index) = self.index_of.get(&entry.path) {
+                let previous = &self.entries[index];
+                if entry.size == previous.size && entry.modified == previous.modified {
+                    entry.props.clone_from(&previous.props);
+                }
+            }
+        }
+        self.entries = entries;
         self.selected.clear();
         self.focus = None;
         self.anchor = None;
@@ -371,15 +381,25 @@ impl App {
         if let Some(i) = target {
             self.set_focus(i, false, false);
         }
+        self.request_image_info();
+    }
+
+    fn request_image_info(&self) {
+        self.loader.request_info(self.entries.iter()
+            .filter(|entry| entry.format.is_some() && entry.props.is_empty())
+            .map(|entry| entry.path.clone())
+            .collect());
     }
 
     fn resort(&mut self) {
         let focused = self.focus.map(|i| self.entries[i].path.clone());
+        let anchor = self.anchor.and_then(|i| self.entries.get(i)).map(|entry| entry.path.clone());
         let chosen: Vec<PathBuf> = self.selected.iter().map(|&i| self.entries[i].path.clone()).collect();
         files::sort(&mut self.entries, self.settings.sort_by, self.settings.sort_reverse);
         self.index_of = self.entries.iter().enumerate().map(|(i, e)| (e.path.clone(), i)).collect();
         self.selected = chosen.iter().filter_map(|p| self.index_of.get(p).copied()).collect();
         self.focus = focused.and_then(|p| self.index_of.get(&p).copied());
+        self.anchor = anchor.and_then(|p| self.index_of.get(&p).copied());
     }
 
     fn focused_path(&self) -> Option<PathBuf> {
@@ -410,9 +430,6 @@ impl App {
         }
         self.focus = Some(i);
         self.scroll_to_focus = true;
-        if self.entries[i].format.is_some() {
-            self.preview_wanted = Some((self.entries[i].path.clone(), Instant::now()));
-        }
     }
 
     fn activate(&mut self, i: usize) {
@@ -471,23 +488,18 @@ impl App {
     fn open_viewer_at(&mut self, path: &Path) {
         if decode::is_paged_document(path) {
             if !self.leaving_edit(edit::Leave::Browser) {
-                self.pdf = Some(if decode::is_pdf(path) {
-                    pdf::PdfView::new(path.to_path_buf(), self.settings.pdf_double_page, self.settings.pdf_continuous)
-                } else {
-                    let path = std::fs::canonicalize(path).map(strip_verbatim).unwrap_or_else(|_| path.to_path_buf());
-                    let options = self.settings.comic_options(&path);
-                    pdf::PdfView::comic(path, options)
-                });
                 self.enter_viewer();
-                self.mode = Mode::Pdf;
+                self.show_document(path, false);
             }
             return;
         }
         self.pdf = None;
         let sel = self.selected_images();
-        self.images = if sel.len() > 1 && sel.iter().any(|p| p == path) {
+        let use_selection = sel.len() > 1 && sel.iter().any(|p| p == path);
+        self.navigate_folder = !use_selection && self.settings.view_all_in_folder;
+        self.images = if use_selection {
             sel
-        } else if self.settings.view_all_in_folder {
+        } else if self.navigate_folder {
             self.entries.iter().filter(|e| e.format.is_some()).map(|e| e.path.clone()).collect()
         } else {
             vec![path.to_path_buf()]
@@ -543,6 +555,23 @@ impl App {
         let n = self.images.len() as isize;
         if n == 0 {
             return;
+        }
+        let forward = delta > 0;
+        if self.navigate_folder && self.settings.view_all_in_folder {
+            if let Some(path) = self.adjacent_viewable(&self.images[self.current], forward, true) {
+                if decode::is_paged_document(&path) {
+                    let start_at_end = !forward;
+                    if !self.leaving_edit(edit::Leave::Document { path: path.clone(), start_at_end }) {
+                        self.show_document(&path, start_at_end);
+                    }
+                    return;
+                }
+                if let Some(index) = self.images.iter().position(|image| image == &path) {
+                    self.current = index;
+                    self.show_current();
+                    return;
+                }
+            }
         }
         self.current = (self.current as isize + delta).rem_euclid(n) as usize;
         self.show_current();
@@ -603,6 +632,7 @@ impl App {
 
     fn pump(&mut self, ctx: &egui::Context) {
         let max_side = ctx.input(|i| i.max_texture_side) as u32;
+        let mut properties_changed = false;
         while let Ok(done) = self.loader.results.try_recv() {
             match done {
                 Done::Thumb { path, kind, generation, result } => {
@@ -611,9 +641,7 @@ impl App {
                     }
                     let slot = match result {
                         Ok((img, props)) => {
-                            if let Some(&i) = self.index_of.get(&path) {
-                                self.entries[i].props = props;
-                            }
+                            properties_changed |= self.cache_image_info(&path, props);
                             Slot::Ready(ctx.load_texture(format!("{kind:?}:{}", path.display()), to_color_image(&img), egui::TextureOptions::LINEAR))
                         }
                         Err(_) => Slot::Failed,
@@ -622,6 +650,11 @@ impl App {
                         ThumbKind::Thumb => self.thumbs.insert(path, slot),
                         ThumbKind::Preview => self.previews.insert(path, slot),
                     };
+                }
+                Done::Info { path, generation, props } => {
+                    if generation == self.loader.generation.load(std::sync::atomic::Ordering::Relaxed) {
+                        properties_changed |= self.cache_image_info(&path, props);
+                    }
                 }
                 Done::Full { path, result, secs, .. } => {
                     self.loading.remove(&path);
@@ -652,8 +685,20 @@ impl App {
                 }
             }
         }
+        if properties_changed && self.settings.sort_by == files::SortBy::ImageProperties {
+            self.resort();
+        }
     }
 
+    fn cache_image_info(&mut self, path: &Path, props: String) -> bool {
+        let Some(&index) = self.index_of.get(path) else { return false };
+        let entry = &mut self.entries[index];
+        if !entry.props.is_empty() {
+            return false;
+        }
+        entry.props = props;
+        true
+    }
 
     fn apply_style(ctx: &egui::Context) {
         install_system_font(ctx);
@@ -1088,11 +1133,7 @@ fn file_icon(painter: &egui::Painter, r: Rect, is_dir: bool, format: Option<Form
         return;
     }
     if is_dir {
-        let body = Rect::from_min_max(Pos2::new(r.left(), r.top() + r.height() * 0.25), r.right_bottom());
-        let tab = Rect::from_min_size(Pos2::new(r.left(), r.top() + r.height() * 0.1), Vec2::new(r.width() * 0.45, r.height() * 0.2));
-        painter.rect_filled(tab, 1.0, Color32::from_rgb(255, 200, 74));
-        vgrad(painter, body, Color32::from_rgb(255, 255, 170), Color32::from_rgb(255, 200, 74));
-        painter.rect_stroke(body, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(197, 140, 0)), egui::StrokeKind::Inside);
+        painted_folder_icon(painter, r);
         return;
     }
     let page = r.shrink2(Vec2::new(r.width() * 0.12, 0.0));
@@ -1113,6 +1154,14 @@ fn file_icon(painter: &egui::Painter, r: Rect, is_dir: bool, format: Option<Form
             painter.line_segment([Pos2::new(page.left() + 2.0, y), Pos2::new(page.right() - 2.0, y)], Stroke::new(1.0_f32, MUTED));
         }
     }
+}
+
+fn painted_folder_icon(painter: &egui::Painter, r: Rect) {
+    let body = Rect::from_min_max(Pos2::new(r.left(), r.top() + r.height() * 0.25), r.right_bottom());
+    let tab = Rect::from_min_size(Pos2::new(r.left(), r.top() + r.height() * 0.1), Vec2::new(r.width() * 0.45, r.height() * 0.2));
+    painter.rect_filled(tab, 1.0, Color32::from_rgb(255, 200, 74));
+    vgrad(painter, body, Color32::from_rgb(255, 255, 170), Color32::from_rgb(255, 200, 74));
+    painter.rect_stroke(body, 0.0, Stroke::new(1.0_f32, Color32::from_rgb(197, 140, 0)), egui::StrokeKind::Inside);
 }
 
 fn status_bar(ui: &mut egui::Ui, parts: &[String], widths: &[f32]) {
@@ -1165,8 +1214,8 @@ fn tool_icon_name(label: &str) -> Option<&'static str> {
         "Options" => "options",
         "Help" => "help",
         "Browse" => "browse",
-        "Previous Image" => "previous",
-        "Next Image" => "next",
+        "Previous File" => "previous",
+        "Next File" => "next",
         "Previous page in document" => "page_previous",
         "Next page in document" => "page_next",
         "Zoom In" | "Zoom Out" | "Best Fit" | "Actual Size" => "zoom",

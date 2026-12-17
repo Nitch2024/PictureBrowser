@@ -92,6 +92,11 @@ impl App {
                 }
             }
             Dialog::Options(_) | Dialog::Batch(_) | Dialog::BatchRun(_) | Dialog::Resize { .. } | Dialog::AdjustImage { .. } | Dialog::SaveEdit { .. } => {}
+            Dialog::QuickSave { source, format } => {
+                let (source, format) = (source.clone(), *format);
+                action = Some(Box::new(move |app| app.quick_save_as(&source, format)));
+                close = true;
+            }
             Dialog::Describe { paths, text } => {
                 let count = paths.len();
                 let first = paths.first().map(|p| files::display_name(p)).unwrap_or_default();

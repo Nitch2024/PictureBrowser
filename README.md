@@ -22,8 +22,10 @@ It's written in Rust with egui and built around Windows Explorer integration.
 ### View and edit
 
 - Open images from the browser, a file dialog, Explorer, or the command line. Choose whether files opened from Explorer reuse an existing window or open a new one.
-- Right-click an image and choose **Edit** to open it in an external editor. Set or change the editor under **Options > Miscellaneous**.
+- Right-click an image and choose **Edit** to open it in an external editor. The menu shows the editor’s executable name once you select one. Change the editor under **Options > Miscellaneous**.
+- Right-click an image and choose **Save As** to pick an output format. Set which formats appear under **Options > Right Click**.
 - Step through images in a selection or folder. View at actual size, fit to the window, zoom and pan, or switch to full screen.
+- When browsing a folder, previous and next also open PDFs and comics in the browser’s sort order. Use **Filter out** under **Options > PDF/CBZ** to skip either type from the image viewer and keep that reader’s own navigation within its type.
 - Play animated GIF and WebP images and navigate pages when an image supplies them.
 - Copy the displayed image to the clipboard. Rotate it 90° in either direction, flip horizontally or vertically, crop a selected area, resize with optional aspect-ratio locking, or adjust brightness, contrast, gamma, and saturation.
 - Undo edits or save them in place. If the source format is read-only, saving opens a Save As dialog. The viewer prompts about unsaved changes when leaving an edited image.
@@ -34,7 +36,7 @@ It's written in Rust with egui and built around Windows Explorer integration.
 - Open a read-only PDF from the file list, **File > Open**, or the command line.
 - Use the toolbar to jump to a page, choose single or double pages, toggle continuous scrolling, and fit pages to the window. Layout and scrolling preferences persist between sessions.
 - Press **Ctrl+F** to search the document text layer. Matches appear in yellow. Use **Next**, **Previous**, or **F3** to navigate between occurrences.
-- Toggle **Show gaps between pages (PDF)** under **Options > Viewer**.
+- Under **Options > PDF/CBZ > PDF**, toggle **Show gaps between pages** or enable **Load previous/next** to open the adjacent viewable file in the browser’s sort order when you press an arrow key at the first or last spread.
 
 ### Read comics
 
@@ -43,6 +45,7 @@ It's written in Rust with egui and built around Windows Explorer integration.
 - Use **Auto dual page** to pair portrait pages while keeping the cover and wide pages single. Toggle **Page shadow** to shade the center of a two-page spread.
 - Toggle JPEG deblocking, automatic brightness and contrast, or adaptive sharpening. Sharpening runs at the displayed page size, and all filters leave the archive untouched.
 - The viewer preloads fully filtered spreads in both directions for faster page turns.
+- Under **Options > PDF/CBZ > Comic Reader**, enable **Load previous/next** to open the adjacent image, PDF, or comic in the same folder. The arrow keys follow the comic’s reading direction.
 
 ### Batch convert
 
@@ -53,7 +56,7 @@ It's written in Rust with egui and built around Windows Explorer integration.
 
 ### Formats
 
-- **Viewing:** JPEG, PNG, GIF, BMP, TIFF, Targa, ICO, PNM, WebP, DDS, Radiance HDR, QOI, AVIF, JPEG XL, and SVG. HEIC/HEIF, PCX, and PSD depend on Windows codec support.
+- **Viewing:** JPEG, PNG, GIF, BMP, TIFF, Targa, ICO, PNM, WebP, DDS, Radiance HDR, QOI, AVIF, JPEG XL, PCX, and SVG. HEIC/HEIF and PSD depend on Windows codec support.
 - **Batch output:** JPEG with adjustable quality, PNG, BMP, TIFF, lossless WebP, Targa, and GIF. You can also keep the original format when it has a supported encoder.
 
 ### Preferences and shortcuts
@@ -62,7 +65,7 @@ The Options dialog controls browser layout, thumbnail appearance, viewer startup
 
 ## Download
 
-Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.5/PictureBrowser.exe) for 64-bit Windows (25.1 MB).
+Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.6/PictureBrowser.exe) for 64-bit Windows (25.1 MB).
 
 ## Build and run on Windows
 

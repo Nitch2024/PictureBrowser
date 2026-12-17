@@ -81,6 +81,27 @@ pub fn kind_icon(ctx: &egui::Context, dir: bool, ext: Option<&str>, points: f32)
         .clone()
 }
 
+pub fn folder_thumbnail(ctx: &egui::Context) -> Option<&'static TextureHandle> {
+    static ICON: OnceLock<Option<TextureHandle>> = OnceLock::new();
+    ICON.get_or_init(|| {
+        let image = crate::shellns::library_icon("shell32.dll", 4, 256)?;
+        let (mut left, mut top) = image.dimensions();
+        let (mut right, mut bottom) = (0, 0);
+        for (x, y, _) in image.enumerate_pixels().filter(|(_, _, pixel)| pixel.0[3] != 0) {
+            left = left.min(x);
+            top = top.min(y);
+            right = right.max(x + 1);
+            bottom = bottom.max(y + 1);
+        }
+        if right <= left || bottom <= top {
+            return None;
+        }
+        let image = image::imageops::crop_imm(&image, left, top, right - left, bottom - top).to_image();
+        let size = [image.width() as usize, image.height() as usize];
+        Some(ctx.load_texture("folder thumbnail", egui::ColorImage::from_rgba_unmultiplied(size, image.as_raw()), egui::TextureOptions::LINEAR))
+    }).as_ref()
+}
+
 const FLUENT_COMIC_ICONS: &[(&str, &[u8])] = &[
     ("comic_ltr", include_bytes!("icons/fluent/text_direction_horizontal_ltr_24_regular.svg")),
     ("comic_rtl", include_bytes!("icons/fluent/text_direction_horizontal_rtl_24_regular.svg")),

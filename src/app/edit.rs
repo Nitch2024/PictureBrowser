@@ -1,6 +1,6 @@
 
 use super::*;
-use crate::imgedit::{self, Action, Adjust, ResizeSpec};
+use crate::imgedit::{self, Action, Adjust, ResizeSpec, SaveFormat};
 use image::RgbaImage;
 
 pub(super) struct Edit {
@@ -10,9 +10,10 @@ pub(super) struct Edit {
     pub modified: bool,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(super) enum Leave {
     Moved,
+    Document { path: PathBuf, start_at_end: bool },
     Browser,
     CloseAll,
     Exit,
@@ -135,6 +136,62 @@ impl App {
         }
     }
 
+    pub(super) fn quick_save_menu(&mut self, ui: &mut egui::Ui, source: &Path) {
+        if self.settings.quick_save_formats.is_empty() {
+            return;
+        }
+        let chosen = ui.menu_button("Save As", |ui| {
+            SaveFormat::ALL.into_iter()
+                .filter(|format| self.settings.quick_save_formats.contains(format))
+                .find(|format| ui.button(format.label()).clicked())
+                .inspect(|_| ui.close_menu())
+        }).inner.flatten();
+        if let Some(format) = chosen {
+            self.dialog = Dialog::QuickSave { source: source.to_path_buf(), format };
+        }
+    }
+
+    pub(super) fn quick_save_as(&mut self, source: &Path, format: SaveFormat) {
+        let extension = format.extensions()[0];
+        let stem = source.file_stem().unwrap_or(std::ffi::OsStr::new("image")).to_string_lossy();
+        let suffix = if source.extension().is_some_and(|ext| ext.eq_ignore_ascii_case(extension)) { " copy" } else { "" };
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Save As")
+            .set_file_name(format!("{stem}{suffix}.{extension}"))
+            .add_filter(format.label(), format.extensions());
+        if let Some(folder) = source.parent() {
+            dialog = dialog.set_directory(folder);
+        }
+        let Some(target) = dialog.save_file() else { return };
+        if !format.matches_path(&target) {
+            self.dialog = Dialog::Message(format!("Use the .{extension} extension to save as {}.", format.label()));
+            return;
+        }
+        let result = if let Some(edit) = self.edit.as_ref().filter(|edit| edit.path == source) {
+            imgedit::save(&edit.frames, &target, 90)
+        } else {
+            decode::decode_full(source).and_then(|image| imgedit::save(&image.frames, &target, 90))
+        };
+        if let Err(error) = result {
+            self.dialog = Dialog::Message(format!("The image could not be saved:\n{error}"));
+            return;
+        }
+        let target = std::fs::canonicalize(&target).map(strip_verbatim).unwrap_or(target);
+        if let Some(edit) = self.edit.as_mut().filter(|edit| edit.path == target) {
+            edit.modified = false;
+            edit.undo.clear();
+        } else {
+            self.cache.remove(&target);
+            self.errors.remove(&target);
+            if self.mode == Mode::Viewer && self.images.get(self.current) == Some(&target) {
+                self.ensure_loaded(&target);
+            }
+        }
+        if target.parent() == Some(self.folder.as_path()) {
+            self.reload_listing(self.focused_path());
+        }
+    }
+
     pub(super) fn leaving_edit(&mut self, how: Leave) -> bool {
         self.crop_mode = false;
         self.crop_sel = None;
@@ -167,6 +224,10 @@ impl App {
                 self.edit = None;
                 match how {
                     Leave::Moved => {}
+                    Leave::Document { path, start_at_end } => {
+                        self.show_document(&path, start_at_end);
+                        ctx.request_repaint();
+                    }
                     Leave::Browser => self.back_to_browser(),
                     Leave::CloseAll => self.close_all_viewers(),
                     Leave::Exit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -244,7 +305,7 @@ impl App {
             Dialog::SaveEdit { path, how } => {
                 let text = format!("Save changes to \"{}\"?", files::display_name(path));
                 if let Some(k) = dialogs::ask(ctx, "Picture Browser", skin::icon("warning"), &text, &["Yes", "No", "Cancel"], 2) {
-                    save_answer = Some((path.clone(), *how, k));
+                    save_answer = Some((path.clone(), how.clone(), k));
                 }
             }
             Dialog::Resize { spec, size } => {

@@ -8,6 +8,10 @@ impl App {
     pub(super) fn viewer(&mut self, ctx: &egui::Context) {
         let avail_guess = ctx.screen_rect().size() - Vec2::new(0.0, if self.fullscreen { 0.0 } else { 80.0 });
         self.viewer_keys(ctx, avail_guess);
+        if self.mode == Mode::Pdf {
+            ctx.request_repaint();
+            return;
+        }
 
         let delays: Vec<u32> = self.current_image().map(|img| img.frames.iter().map(|f| f.1).collect()).unwrap_or_default();
         if delays.len() > 1 && !self.settings.no_gif_animation {
@@ -100,22 +104,25 @@ impl App {
                 }
             }
             resp.context_menu(|ui| {
-                if ui.button("Next image").clicked() { self.step(1); ui.close_menu(); }
-                if ui.button("Previous image").clicked() { self.step(-1); ui.close_menu(); }
+                if ui.button("Next file").clicked() { self.step(1); ui.close_menu(); }
+                if ui.button("Previous file").clicked() { self.step(-1); ui.close_menu(); }
                 ui.separator();
                 if ui.button("Full-screen").clicked() { self.fullscreen ^= true; ui.close_menu(); }
-                if cfg!(windows) {
-                    if let Some(path) = path.as_deref() {
-                        if ui.button("Edit").clicked() {
-                            ui.close_menu();
-                            self.open_in_editor(path);
-                        }
+                if let Some(path) = path.as_deref() {
+                    if cfg!(windows) && ui.button(self.edit_menu_label()).clicked() {
+                        ui.close_menu();
+                        self.open_in_editor(path);
                     }
+                    self.quick_save_menu(ui, path);
                 }
                 if ui.button("Copy image").clicked() { self.copy_current(ui.ctx()); ui.close_menu(); }
                 if ui.button("Browse").clicked() { self.back_to_browser(); ui.close_menu(); }
             });
         });
+        if self.mode == Mode::Pdf {
+            ctx.request_repaint();
+            return;
+        }
         let is_full = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         if is_full != self.fullscreen {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
@@ -334,8 +341,8 @@ impl App {
             ui.spacing_mut().item_spacing.x = 0.0;
             if tool_button(ui, "📁", "Browse", "Switch to Browser mode (Enter)", false) { self.back_to_browser(); }
             tool_separator(ui);
-            if tool_button(ui, "⏪", "Previous Image", "Show previous image in view list (PageUp)", false) { self.step(-1); }
-            if tool_button(ui, "⏩", "Next Image", "Show next image in view list (PageDn)", false) { self.step(1); }
+            if tool_button(ui, "⏪", "Previous File", "Show previous file (PageUp)", false) { self.step(-1); }
+            if tool_button(ui, "⏩", "Next File", "Show next file (PageDn)", false) { self.step(1); }
             if self.page_count() > 1 {
                 let f = self.frame as isize;
                 if tool_button(ui, "⇞", "Previous page in document", "Show previous page of a multi-page image", false) { self.go_page(f - 1); }

@@ -142,10 +142,51 @@ pub fn adjust(img: &RgbaImage, a: &Adjust) -> RgbaImage {
     out
 }
 
-pub const WRITABLE: [&str; 11] = ["jpg", "jpeg", "jpe", "jfif", "png", "bmp", "tif", "tiff", "tga", "webp", "gif"];
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SaveFormat {
+    Jpeg,
+    Png,
+    Webp,
+    Bmp,
+    Tiff,
+    Targa,
+    Gif,
+}
+
+impl SaveFormat {
+    pub const ALL: [Self; 7] = [Self::Jpeg, Self::Png, Self::Webp, Self::Bmp, Self::Tiff, Self::Targa, Self::Gif];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Jpeg => "JPEG",
+            Self::Png => "PNG",
+            Self::Webp => "WebP (lossless)",
+            Self::Bmp => "BMP",
+            Self::Tiff => "TIFF",
+            Self::Targa => "Targa",
+            Self::Gif => "GIF",
+        }
+    }
+
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::Jpeg => &["jpg", "jpeg", "jpe", "jfif"],
+            Self::Png => &["png"],
+            Self::Webp => &["webp"],
+            Self::Bmp => &["bmp"],
+            Self::Tiff => &["tif", "tiff"],
+            Self::Targa => &["tga"],
+            Self::Gif => &["gif"],
+        }
+    }
+
+    pub fn matches_path(self, path: &Path) -> bool {
+        path.extension().is_some_and(|ext| self.extensions().iter().any(|candidate| ext.eq_ignore_ascii_case(candidate)))
+    }
+}
 
 pub fn can_write(path: &Path) -> bool {
-    path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).is_some_and(|e| WRITABLE.contains(&e.as_str()))
+    SaveFormat::ALL.into_iter().any(|format| format.matches_path(path))
 }
 
 pub fn save(frames: &[(RgbaImage, u32)], path: &Path, quality: u8) -> Result<(), String> {

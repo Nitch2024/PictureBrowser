@@ -178,6 +178,11 @@ impl App {
         }
     }
 
+    pub(super) fn edit_menu_label(&self) -> String {
+        self.settings.external_editor.as_deref().and_then(Path::file_stem)
+            .map_or_else(|| "Edit".to_owned(), |name| format!("Edit ({})", name.to_string_lossy()))
+    }
+
     pub(super) fn open_in_editor(&mut self, image: &Path) {
         let editor = match self.settings.external_editor.take().filter(|path| path.is_file()) {
             Some(editor) => editor,
@@ -233,27 +238,9 @@ impl App {
 
 
     pub(super) fn quick_refresh(&mut self) {
-        let focus = self.focused_path();
-        let mut chosen: Vec<PathBuf> = self.selected.iter().map(|&i| self.entries[i].path.clone()).collect();
-        let props: HashMap<PathBuf, String> = self.entries.iter().map(|e| (e.path.clone(), e.props.clone())).collect();
-        self.entries = files::list(&self.folder, self.settings.show_hidden, self.settings.images_only).unwrap_or_default();
-        for e in &mut self.entries {
-            if let Some(p) = props.get(&e.path) {
-                e.props = p.clone();
-            }
-        }
-        if self.settings.auto_select_new {
-            let fresh: Vec<PathBuf> = self.entries.iter().filter(|e| !props.contains_key(&e.path)).map(|e| e.path.clone()).collect();
-            if !fresh.is_empty() {
-                chosen = fresh;
-            }
-        }
-        self.selected.clear();
-        self.focus = None;
-        self.resort();
-        self.selected = chosen.iter().filter_map(|p| self.index_of.get(p).copied()).collect();
-        self.focus = focus.and_then(|p| self.index_of.get(&p).copied());
-        self.folder_stamp = std::fs::metadata(&self.folder).and_then(|m| m.modified()).ok();
+        let chosen = self.selected_paths();
+        self.reload_listing(self.focused_path());
+        self.selected = chosen.iter().filter_map(|path| self.index_of.get(path).copied()).collect();
     }
 
     pub(super) fn rebuild_thumbnails(&mut self) {
@@ -270,31 +257,9 @@ impl App {
         for e in &mut self.entries {
             e.props.clear();
         }
-        self.preview_wanted = self.focused_path().map(|p| (p, Instant::now()));
+        self.request_image_info();
     }
 
-    pub(super) fn poll_folder(&mut self, ctx: &egui::Context) {
-        if !self.settings.auto_refresh {
-            return;
-        }
-        let every = std::time::Duration::from_millis(1500);
-        if self.last_poll.elapsed() >= every {
-            self.last_poll = Instant::now();
-            let stamp = std::fs::metadata(&self.folder).and_then(|m| m.modified()).ok();
-            if self.folder_stamp.is_none() {
-                self.folder_stamp = stamp;
-            } else if stamp != self.folder_stamp {
-                if self.settings.refresh_kind == 1 {
-                    let keep = self.focused_path();
-                    self.reload_listing(keep);
-                    self.folder_stamp = stamp;
-                } else {
-                    self.quick_refresh();
-                }
-            }
-        }
-        ctx.request_repaint_after(every);
-    }
 }
 
 fn print_one(path: &Path) -> Result<(), String> {

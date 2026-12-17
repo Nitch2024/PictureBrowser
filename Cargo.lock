@@ -3034,6 +3034,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
+name = "pcx"
+version = "0.2.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dffa08d8cdb97709f15a9cf1bc0edd439a96e8c1d05687272b430b7a3cd8a64b"
+dependencies = [
+ "byteorder",
+]
+
+[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3123,6 +3132,7 @@ dependencies = [
  "image",
  "jxl-oxide",
  "md-5",
+ "pcx",
  "rav1d",
  "raw-window-handle",
  "rayon",
@@ -3132,6 +3142,7 @@ dependencies = [
  "serde",
  "tempfile",
  "unrar",
+ "url",
  "windows",
  "windows-sys 0.59.0",
  "winit",

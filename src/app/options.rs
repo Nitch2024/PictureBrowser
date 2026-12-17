@@ -1,14 +1,9 @@
-﻿
+
 use super::*;
 use egui::{Align2, FontId, Sense};
 
-const PAGES: [(&str, u32); 6] = [
-    ("Browser", 238),
-    ("File List", 237),
-    ("Thumbnails", 239),
-    ("Viewer", 234),
-    ("Filing", 20001),
-    ("Miscellaneous", 235),
+const PAGES: [&str; 8] = [
+    "Browser", "File List", "Thumbnails", "Viewer", "PDF/CBZ", "Filing", "Miscellaneous", "Right Click",
 ];
 
 const DX: f32 = 1.5;
@@ -19,7 +14,7 @@ const PAGE_H: f32 = 170.0 * DY;
 
 pub(super) struct OptionsState {
     pub draft: Box<Settings>,
-    pub tab: usize,
+    pub category: usize,
     pub from_viewer: bool,
 }
 
@@ -97,33 +92,6 @@ impl Page<'_> {
     fn combo_pt(&mut self, x: f32, y: f32, w: f32, value: &mut u8, choices: &[&str]) {
         let r = self.pt(x, y, w, 24.0);
         combo_box(self.ui, r, ("cmbp", x as i32, y as i32), value, choices);
-    }
-
-    fn slider(&mut self, x: f32, y: f32, w: f32, h: f32, value: &mut u32, range: std::ops::RangeInclusive<u32>, vertical: bool) {
-        let r = self.rect(x, y, w, h);
-        let (lo, hi) = (*range.start() as f32, *range.end() as f32);
-        let resp = self.ui.interact(r, self.ui.id().with(("trk", x as i32, y as i32)), Sense::click_and_drag());
-        let (a, b) = if vertical { (r.top() + 8.0, r.bottom() - 8.0) } else { (r.left() + 8.0, r.right() - 8.0) };
-        if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
-            let along = if vertical { pos.y } else { pos.x };
-            let t = ((along - a) / (b - a)).clamp(0.0, 1.0);
-            *value = (lo + t * (hi - lo)).round() as u32;
-        }
-        let t = ((*value as f32 - lo) / (hi - lo).max(1.0)).clamp(0.0, 1.0);
-        let at = a + t * (b - a);
-        let p = self.ui.painter();
-        let (track, done, c) = if vertical {
-            let cx = r.left() + 9.0;
-            (Rect::from_min_max(Pos2::new(cx - 2.0, a), Pos2::new(cx + 2.0, b)), Rect::from_min_max(Pos2::new(cx - 2.0, a), Pos2::new(cx + 2.0, at)), Pos2::new(cx, at))
-        } else {
-            let cy = r.top() + 9.0;
-            (Rect::from_min_max(Pos2::new(a, cy - 2.0), Pos2::new(b, cy + 2.0)), Rect::from_min_max(Pos2::new(a, cy - 2.0), Pos2::new(at, cy + 2.0)), Pos2::new(at, cy))
-        };
-        p.rect_filled(track, 2.0, Color32::from_gray(160));
-        p.rect_filled(done, 2.0, ACCENT);
-        p.circle_filled(c, 8.0, Color32::WHITE);
-        p.add(egui::Shape::circle_stroke(c, 8.0, Stroke::new(1.0_f32, Color32::from_gray(205))));
-        p.circle_filled(c, if resp.hovered() || resp.dragged() { 5.0 } else { 4.0 }, ACCENT);
     }
 
     fn button(&mut self, x: f32, y: f32, w: f32, h: f32, text: &str) -> bool {
@@ -267,7 +235,7 @@ pub(super) fn classic_button(ui: &mut egui::Ui, r: Rect, text: &str, default: bo
 impl App {
     pub(super) fn open_options(&mut self) {
         let from_viewer = self.mode != Mode::Browser;
-        self.dialog = Dialog::Options(OptionsState { draft: Box::new(self.settings.clone()), tab: 0, from_viewer });
+        self.dialog = Dialog::Options(OptionsState { draft: Box::new(self.settings.clone()), category: 0, from_viewer });
     }
 
     pub(super) fn apply_options(&mut self, new: Settings) {
@@ -276,7 +244,11 @@ impl App {
         let s = &self.settings;
         if (old.thumb_w, old.thumb_h, old.thumb_border) != (s.thumb_w, s.thumb_h, s.thumb_border) {
             self.thumbs.clear();
+            self.previews.retain(|_, slot| !matches!(slot, Slot::Pending));
             self.loader.new_generation();
+            if (old.show_hidden, old.images_only) == (s.show_hidden, s.images_only) {
+                self.request_image_info();
+            }
         }
         if (old.show_hidden, old.images_only) != (s.show_hidden, s.images_only) {
             self.shell_kids.clear();
@@ -286,73 +258,65 @@ impl App {
 
     pub(super) fn options_window(&mut self, ctx: &egui::Context) -> (bool, Option<Settings>, Option<Result<Vec<String>, String>>) {
         let Dialog::Options(state) = &mut self.dialog else { return (false, None, None) };
-        let pages: Vec<usize> = if state.from_viewer { (3..6).collect() } else { (0..6).collect() };
-        state.tab = state.tab.min(pages.len() - 1);
+        let first_category = if state.from_viewer { 3 } else { 0 };
+        state.category = state.category.min(PAGES.len() - first_category - 1);
         let mut close = false;
         let mut apply = None;
         let mut association_result: Option<Result<Vec<String>, String>> = None;
         let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        let size = Vec2::new(PAGE_W + 16.0, PAGE_H + 64.0);
+        let sidebar_width = 136.0;
+        let gap = 8.0;
+        let size = Vec2::new(PAGE_W + sidebar_width + gap + 16.0, PAGE_H + 52.0);
         classic_window(ctx, "Options", size, |ui, closed| {
             if closed || escape {
                 close = true;
             }
             let top = ui.cursor().min;
-            let widths: Vec<f32> = pages.iter().map(|&pi| ui.fonts(|f| f.layout_no_wrap(PAGES[pi].0.to_string(), FontId::proportional(OPT_FONT), INK).size().x) + 16.0).collect();
-            let avail = PAGE_W;
-            let mut rows: Vec<Vec<usize>> = vec![Vec::new()];
-            let mut used = 0.0;
-            for (k, w) in widths.iter().enumerate() {
-                if used + w > avail && !rows.last().unwrap().is_empty() {
-                    rows.push(Vec::new());
-                    used = 0.0;
+            let border = Stroke::new(1.0_f32, Color32::from_gray(208));
+            let sidebar = Rect::from_min_size(top + Vec2::splat(6.0), Vec2::new(sidebar_width, PAGE_H + 4.0));
+            let page_rect = Rect::from_min_size(
+                Pos2::new(sidebar.right() + gap, sidebar.top()),
+                Vec2::new(PAGE_W + 4.0, sidebar.height()),
+            );
+            ui.painter().rect_filled(sidebar, 4.0, Color32::from_gray(248));
+            ui.painter().rect_stroke(sidebar, 4.0, border, egui::StrokeKind::Inside);
+            ui.painter().rect_filled(page_rect, 4.0, FACE);
+            ui.painter().rect_stroke(page_rect, 4.0, border, egui::StrokeKind::Inside);
+
+            for (category, &name) in PAGES[first_category..].iter().enumerate() {
+                let row = Rect::from_min_size(
+                    sidebar.min + Vec2::new(5.0, 5.0 + 29.0 * category as f32),
+                    Vec2::new(sidebar.width() - 10.0, 27.0),
+                );
+                let response = ui.interact(row, ui.id().with(("options category", category)), Sense::click());
+                if response.clicked() && state.category != category {
+                    state.category = category;
+                    ui.memory_mut(|memory| memory.close_popup());
                 }
-                rows.last_mut().unwrap().push(k);
-                used += w;
-            }
-            let multi = rows.len() > 1;
-            if let Some(sel) = rows.iter().position(|r| r.contains(&state.tab)) {
-                let chosen = rows.remove(sel);
-                rows.push(chosen);
-            }
-            let row_h = 19.0;
-            let strip_y = top.y + 4.0;
-            let strip_h = row_h * rows.len() as f32;
-            let page_rect = Rect::from_min_size(Pos2::new(top.x + 6.0, strip_y + strip_h + 2.0), Vec2::new(PAGE_W + 4.0, PAGE_H + 4.0));
-            ui.painter().rect_filled(page_rect, 0.0, FACE);
-            ui.painter().rect_stroke(page_rect, 0.0, Stroke::new(1.0_f32, Color32::from_gray(208)), egui::StrokeKind::Inside);
-            for (ri, row) in rows.iter().enumerate() {
-                let sum: f32 = row.iter().map(|&k| widths[k]).sum();
-                let extra = if multi { (avail - sum) / row.len() as f32 } else { 0.0 };
-                let mut x = top.x + 8.0;
-                let y = strip_y + row_h * ri as f32;
-                for &k in row {
-                    let w = widths[k] + extra;
-                    let name = PAGES[pages[k]].0;
-                    let on = state.tab == k;
-                    let tr = if on { Rect::from_min_size(Pos2::new(x - 2.0, y), Vec2::new(w + 4.0, row_h + 3.0)) } else { Rect::from_min_size(Pos2::new(x, y + 2.0), Vec2::new(w, row_h)) };
-                    let resp = ui.interact(tr, ui.id().with(("tab", k)), Sense::click());
-                    if resp.clicked() {
-                        state.tab = k;
-                    }
-                    let p = ui.painter();
-                    if on {
-                        let t = tr.expand2(Vec2::new(0.0, 1.0));
-                        p.rect_filled(t, 0.0, FACE);
-                        p.line_segment([t.left_bottom(), t.left_top()], Stroke::new(1.0_f32, Color32::from_gray(208)));
-                        p.line_segment([t.left_top(), t.right_top()], Stroke::new(1.0_f32, Color32::from_gray(208)));
-                        p.line_segment([t.right_top(), t.right_bottom()], Stroke::new(1.0_f32, Color32::from_gray(208)));
-                        let u = Rect::from_center_size(Pos2::new(t.center().x, t.bottom() - 4.0), Vec2::new((widths[k] - 18.0).max(10.0), 3.0));
-                        p.rect_filled(u, 1.5, ACCENT);
-                    } else if resp.hovered() {
-                        p.rect_filled(tr.shrink(1.0), 4.0, Color32::from_gray(229));
-                    }
-                    p.text(tr.center() - Vec2::new(0.0, if on { 1.0 } else { 0.0 }), Align2::CENTER_CENTER, name, FontId::proportional(OPT_FONT + 0.5), if on { INK } else { Color32::from_gray(70) });
-                    x += w;
+
+                let selected = state.category == category;
+                let painter = ui.painter();
+                if selected {
+                    painter.rect_filled(row, 4.0, Color32::from_rgb(224, 237, 250));
+                    let marker = Rect::from_center_size(row.left_center() + Vec2::new(3.0, 0.0), Vec2::new(3.0, 16.0));
+                    painter.rect_filled(marker, 1.5, ACCENT);
+                } else if response.hovered() {
+                    painter.rect_filled(row, 4.0, Color32::from_gray(235));
                 }
+                if response.has_focus() {
+                    painter.rect_stroke(row, 4.0, Stroke::new(1.0_f32, ACCENT), egui::StrokeKind::Inside);
+                }
+                painter.text(
+                    row.left_center() + Vec2::new(13.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    name,
+                    FontId::proportional(OPT_FONT + 1.5),
+                    INK,
+                );
             }
+
             let origin = page_rect.min + Vec2::splat(2.0);
-            let page_index = pages[state.tab];
+            let page_index = first_category + state.category;
             let mut page = Page { ui, origin };
             let s = &mut *state.draft;
             match page_index {
@@ -360,7 +324,9 @@ impl App {
                 1 => file_list_page(&mut page, s),
                 2 => thumbnails_page(&mut page, s),
                 3 => viewer_page(&mut page, s),
-                4 => filing_page(&mut page, s),
+                4 => paged_documents_page(&mut page, s),
+                5 => filing_page(&mut page, s),
+                7 => right_click_page(&mut page, s),
                 _ => {
                     if misc_page(&mut page, s) {
                         // The Options window closes so the result dialog can take
@@ -405,34 +371,21 @@ fn browser_page(p: &mut Page, s: &mut Settings) {
     p.radio(164.0, 43.0, 115.0, 12.0, "Save window size and position", &mut s.window_save, 1);
     p.radio(164.0, 59.0, 110.0, 12.0, "Don't save size or position", &mut s.window_save, 2);
     p.check(163.0, 84.0, 110.0, 16.0, "Start in previous &folder", &mut s.remember_dir);
-    p.check(163.0, 101.0, 125.0, 16.0, "&Display version && path in title bar", &mut s.title_path);
+    p.check(163.0, 101.0, 125.0, 16.0, "&Display path in title bar", &mut s.title_path);
 }
 
 fn file_list_page(p: &mut Page, s: &mut Settings) {
-    p.group(8.0, 3.0, 93.0, 57.0, "Visible items");
-    p.check(16.0, 13.0, 84.0, 12.0, "Hide non-&images", &mut s.images_only);
-    p.check(16.0, 28.0, 84.0, 12.0, "Show &hidden files", &mut s.show_hidden);
-    p.check(16.0, 43.0, 84.0, 12.0, "Show local drives", &mut s.show_drives);
-    p.group(8.0, 63.0, 93.0, 101.0, "Display");
-    p.check(16.0, 75.0, 84.0, 12.0, "&Use system icons", &mut s.system_icons);
-    p.check(16.0, 89.0, 84.0, 12.0, "Column auto-&width", &mut s.column_autowidth);
-    p.check(16.0, 103.0, 84.0, 12.0, "Show &gridlines", &mut s.gridlines);
-    p.check(16.0, 117.0, 84.0, 12.0, "&Full row select", &mut s.full_row_select);
-    p.text(20.0, 135.0, "High&light image files:");
-    p.combo(15.0, 145.0, 79.0, &mut s.hilite_mode, &["None", "Single colour", "Multi-colour"]);
-    p.group(110.0, 3.0, 182.0, 50.0, "&Reading image information");
-    p.combo(120.0, 18.0, 165.0, &mut s.read_info, &["Always", "Details view only", "Never"]);
-    p.check(126.0, 34.0, 100.0, 14.0, "&Cache in descript.ion", &mut s.cache_info);
-    p.group(110.0, 55.0, 182.0, 50.0, "&Preview");
-    p.check(124.0, 65.0, 48.0, 16.0, "&Automatic", &mut s.auto_preview);
-    p.text(174.0, 68.0, "&Delay:");
-    p.slider(196.0, 65.0, 87.0, 12.0, &mut s.preview_delay_ms, 0..=1000, false);
-    p.text(132.0, 87.0, "Si&ze:");
-    p.combo(157.0, 85.0, 57.0, &mut s.preview_size, &["Auto", "100%", "50%", "25%", "1/8"]);
-    p.group(110.0, 108.0, 182.0, 56.0, "Auto/quick refresh");
-    p.check(123.0, 120.0, 90.0, 10.0, "&Enable auto-refresh", &mut s.auto_refresh);
-    p.check(123.0, 131.0, 120.0, 14.0, "Au&tomatically select new files", &mut s.auto_select_new);
-    p.combo(135.0, 146.0, 139.0, &mut s.refresh_kind, &["Quick refresh", "Full refresh"]);
+    p.group(8.0, 5.0, 137.0, 62.0, "Visible items");
+    p.check(16.0, 18.0, 121.0, 12.0, "Hide non-&images", &mut s.images_only);
+    p.check(16.0, 33.0, 121.0, 12.0, "Show &hidden files", &mut s.show_hidden);
+    p.check(16.0, 48.0, 121.0, 12.0, "Show local drives", &mut s.show_drives);
+    p.group(155.0, 5.0, 137.0, 106.0, "Display");
+    p.check(163.0, 18.0, 121.0, 12.0, "&Use system icons", &mut s.system_icons);
+    p.check(163.0, 33.0, 121.0, 12.0, "Column auto-&width", &mut s.column_autowidth);
+    p.check(163.0, 48.0, 121.0, 12.0, "Show &gridlines", &mut s.gridlines);
+    p.check(163.0, 63.0, 121.0, 12.0, "&Full row select", &mut s.full_row_select);
+    p.text(163.0, 81.0, "High&light image files:");
+    p.combo(163.0, 93.0, 104.0, &mut s.hilite_mode, &["None", "Single colour", "Multi-colour"]);
 }
 
 fn thumbnails_page(p: &mut Page, s: &mut Settings) {
@@ -476,7 +429,6 @@ fn viewer_page(p: &mut Page, s: &mut Settings) {
     p.check(168.0, 14.0, 100.0, 12.0, "A&lways on top", &mut s.always_on_top);
     p.check(168.0, 28.0, 100.0, 12.0, "&Full-screen", &mut s.start_full_screen);
     p.check(168.0, 42.0, 118.0, 12.0, "&Hide mouse cursor in full-screen", &mut s.hide_cursor_full);
-    p.check(168.0, 60.0, 120.0, 12.0, "Show gaps between pages (PDF)", &mut s.pdf_show_gaps);
     p.group(12.0, 75.0, 131.0, 62.0, "&Auto window size");
     p.check(21.0, 86.0, 118.0, 11.0, "Change &window size to fit image", &mut s.auto_size_window);
     p.check(21.0, 104.0, 118.0, 10.0, "&Center window when auto-sizing", &mut s.center_window);
@@ -487,6 +439,30 @@ fn viewer_page(p: &mut Page, s: &mut Settings) {
     p.check(167.0, 120.0, 110.0, 12.0, "Auto reset zoom to 100%", &mut s.reset_zoom);
     p.check(21.0, 144.0, 110.0, 17.0, "&View all images in folder", &mut s.view_all_in_folder);
     p.check(167.0, 144.0, 100.0, 17.0, "Exit after delete/move", &mut s.exit_after_delete);
+}
+
+fn paged_documents_page(p: &mut Page, s: &mut Settings) {
+    p.group(12.0, 5.0, 276.0, 68.0, "PDF");
+    p.check(21.0, 17.0, 190.0, 12.0, "Show gaps between pages", &mut s.pdf_show_gaps);
+    p.check(21.0, 33.0, 190.0, 12.0, "Load previous/next", &mut s.pdf_load_neighbors);
+    p.check(21.0, 49.0, 190.0, 12.0, "Filter out", &mut s.pdf_filter_out);
+    p.group(12.0, 81.0, 276.0, 52.0, "Comic Reader");
+    p.check(21.0, 94.0, 190.0, 12.0, "Load previous/next", &mut s.comic_load_neighbors);
+    p.check(21.0, 110.0, 190.0, 12.0, "Filter out", &mut s.comic_filter_out);
+}
+
+fn right_click_page(p: &mut Page, s: &mut Settings) {
+    p.group(12.0, 5.0, 276.0, 133.0, "Save As formats");
+    for (index, format) in crate::imgedit::SaveFormat::ALL.into_iter().enumerate() {
+        let configured = s.quick_save_formats.contains(&format);
+        let mut enabled = configured;
+        p.check(21.0, 17.0 + 16.0 * index as f32, 115.0, 12.0, format.label(), &mut enabled);
+        if enabled && !configured {
+            s.quick_save_formats.push(format);
+        } else if configured && !enabled {
+            s.quick_save_formats.retain(|&saved| saved != format);
+        }
+    }
 }
 
 fn filing_page(p: &mut Page, s: &mut Settings) {

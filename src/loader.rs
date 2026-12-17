@@ -9,6 +9,7 @@ use std::time::Instant;
 
 pub enum Done {
     Thumb { path: PathBuf, kind: ThumbKind, generation: u64, result: Result<(RgbaImage, String), String> },
+    Info { path: PathBuf, generation: u64, props: String },
     Full { path: PathBuf, #[allow(dead_code)] ticket: u64, result: Result<decode::Decoded, String>, secs: f32 },
 }
 
@@ -29,6 +30,7 @@ struct Job {
 pub struct Loader {
     jobs: Arc<Mutex<Vec<Job>>>,
     wake: Sender<()>,
+    info_jobs: Sender<(Vec<PathBuf>, u64)>,
     pub results: Receiver<Done>,
     result_tx: Sender<Done>,
     pub generation: Arc<AtomicU64>,
@@ -68,7 +70,26 @@ impl Loader {
                 ctx.request_repaint();
             });
         }
-        Loader { jobs, wake, results, result_tx, generation, ctx: ctx.clone() }
+        let (info_jobs, info_rx) = channel::<(Vec<PathBuf>, u64)>();
+        let info_context = ctx.clone();
+        let info_generation = generation.clone();
+        let info_results = result_tx.clone();
+        std::thread::spawn(move || {
+            while let Ok((paths, generation)) = info_rx.recv() {
+                for path in paths {
+                    if generation != info_generation.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    if let Ok(props) = decode::image_properties(&path) {
+                        if info_results.send(Done::Info { path, generation, props }).is_err() {
+                            return;
+                        }
+                        info_context.request_repaint();
+                    }
+                }
+            }
+        });
+        Loader { jobs, wake, info_jobs, results, result_tx, generation, ctx: ctx.clone() }
     }
 
     pub fn new_generation(&self) -> u64 {
@@ -80,6 +101,13 @@ impl Loader {
         let generation = self.generation.load(Ordering::Relaxed);
         self.jobs.lock().unwrap().push(Job { path, kind, w, h, generation });
         let _ = self.wake.send(());
+    }
+
+    pub fn request_info(&self, paths: Vec<PathBuf>) {
+        if !paths.is_empty() {
+            let generation = self.generation.load(Ordering::Relaxed);
+            let _ = self.info_jobs.send((paths, generation));
+        }
     }
 
     pub fn request_full(&self, path: PathBuf, ticket: u64) {
