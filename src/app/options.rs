@@ -442,13 +442,14 @@ fn viewer_page(p: &mut Page, s: &mut Settings) {
 }
 
 fn paged_documents_page(p: &mut Page, s: &mut Settings) {
-    p.group(12.0, 5.0, 276.0, 68.0, "PDF / DjVu");
+    p.group(12.0, 5.0, 276.0, 84.0, "PDF / DjVu");
     p.check(21.0, 17.0, 190.0, 12.0, "Show gaps between pages", &mut s.pdf_show_gaps);
     p.check(21.0, 33.0, 190.0, 12.0, "Load previous/next", &mut s.pdf_load_neighbors);
     p.check(21.0, 49.0, 190.0, 12.0, "Filter out", &mut s.pdf_filter_out);
-    p.group(12.0, 81.0, 276.0, 52.0, "Comic Reader");
-    p.check(21.0, 94.0, 190.0, 12.0, "Load previous/next", &mut s.comic_load_neighbors);
-    p.check(21.0, 110.0, 190.0, 12.0, "Filter out", &mut s.comic_filter_out);
+    p.check(21.0, 65.0, 220.0, 12.0, "Thicken one-bit DjVu text", &mut s.djvu_thicken_text);
+    p.group(12.0, 97.0, 276.0, 52.0, "Comic Reader");
+    p.check(21.0, 110.0, 190.0, 12.0, "Load previous/next", &mut s.comic_load_neighbors);
+    p.check(21.0, 126.0, 190.0, 12.0, "Filter out", &mut s.comic_filter_out);
 }
 
 fn right_click_page(p: &mut Page, s: &mut Settings) {

@@ -1,6 +1,6 @@
 # Picture Browser
 
-Picture Browser is an experimental, fast, lightweight (25.8 MB) image viewer, PDF/DjVu/CBZ/CBR reader, and file browser inspired by ACDSee, XnView, Perfect Viewer, Sumatra PDF, and many others. It can't compete with those apps on features, but it's free, open source, and does everything I need for everyday browsing, quick edits, and batch conversion.
+Picture Browser is an experimental, fast, lightweight (25.9 MB) image viewer, PDF/DjVu/CBZ/CBR reader, and file browser inspired by ACDSee, XnView, Perfect Viewer, Sumatra PDF, and many others. It can't compete with those apps on features, but it's free, open source, and does everything I need for everyday browsing, quick edits, and batch conversion.
 
 It's written in Rust with egui and built around Windows Explorer integration.
 
@@ -35,6 +35,8 @@ It's written in Rust with egui and built around Windows Explorer integration.
 - Browse PDFs with thumbnails from their first nonblank page.
 - Open a read-only PDF or DjVu (`.djvu`, `.djv`) from the file list, **File > Open**, or the command line. DjVu uses the PDF reader’s toolbar and layout settings.
 - Use the toolbar to jump to a page, choose single or double pages, toggle continuous scrolling, and fit pages to the window. Layout and scrolling preferences persist between sessions.
+- DjVu pages render at the display size for clearer text. Dual-page spreads align both pages at the same height and preserve each scan’s proportions.
+- Enable **Thicken one-bit DjVu text** under **Options > PDF/CBZ > PDF / DjVu** to improve readability on thin black-and-white scans.
 - Press **Ctrl+F** to search the document text layer. Matches appear in yellow. Use **Next**, **Previous**, or **F3** to navigate between occurrences.
 - Under **Options > PDF/CBZ > PDF / DjVu**, toggle **Show gaps between pages** or enable **Load previous/next** to open the adjacent viewable file in the browser’s sort order when you press an arrow key at the first or last spread.
 
@@ -65,7 +67,7 @@ The Options dialog controls browser layout, thumbnail appearance, viewer startup
 
 ## Download
 
-Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.9/PictureBrowser.exe) for 64-bit Windows (25.8 MB).
+Download [PictureBrowser.exe](https://github.com/Nitch2024/PictureBrowser/releases/download/v0.2.10/PictureBrowser.exe) for 64-bit Windows (25.9 MB).
 
 ## Build and run on Windows
 

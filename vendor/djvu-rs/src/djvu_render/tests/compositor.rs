@@ -71,7 +71,7 @@ pub(super) fn synth_ctx<'a>(
 #[test]
 fn composite_bilevel_one_maps_mask_to_black_and_white() {
     // Foreground bits → opaque black; background → opaque white.
-    let opts = RenderOptions::default();
+    let opts = RenderOptions { width: 8, height: 1, ..RenderOptions::default() };
     let mut mask = crate::bitmap::Bitmap::new(8, 1);
     mask.set_black(0, 0);
     mask.set_black(3, 0);
@@ -79,7 +79,7 @@ fn composite_bilevel_one_maps_mask_to_black_and_white() {
     let ctx = synth_ctx(&opts, 8, 1, None, Some(&mask), &lut, 8, 1);
 
     let mut row = vec![0u8; 8 * 4];
-    composite_rows_bilevel_one(&ctx, 0, FRAC, FRAC, &mut row);
+    composite_rows_bilevel_one(&ctx, 0, &bilevel_columns(&ctx), &mut row);
 
     for x in 0..8usize {
         let p = &row[x * 4..x * 4 + 4];
@@ -392,4 +392,17 @@ fn fg_native_row_matches_whole_cell_bilinear() {
     let short = FgNativeRow::new(&[1, 2, 3, 4, 5, 6], 4, 1);
     assert_eq!(short.at(0), (1, 2, 3));
     assert_eq!(short.at(1), (0, 0, 0));
+}
+
+
+#[test]
+fn bilevel_near_native_scale_reaches_the_bottom_right() {
+    let opts = RenderOptions { width: 19, height: 19, ..RenderOptions::default() };
+    let mut mask = crate::bitmap::Bitmap::new(20, 20);
+    mask.set(19, 19, true);
+    let lut = identity_lut();
+    let ctx = synth_ctx(&opts, 20, 20, None, Some(&mask), &lut, 19, 19);
+    let mut row = vec![0; 19 * 4];
+    composite_rows_bilevel_one(&ctx, 18, &bilevel_columns(&ctx), &mut row);
+    assert!(row[18 * 4] < 255);
 }

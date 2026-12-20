@@ -553,6 +553,7 @@ pub(super) fn composite_into(
     // Skips bilinear sampling and gamma LUT — just white fill + black mask writes.
     // Writes alpha=255 inline; returns early before the general compositor loop.
     if ctx.bg.is_none() && ctx.fg44.is_none() && ctx.fg_palette.is_none() {
+        let columns = bilevel_columns(ctx);
         #[cfg(feature = "parallel")]
         {
             use rayon::prelude::*;
@@ -561,7 +562,7 @@ pub(super) fn composite_into(
                 .par_chunks_exact_mut(row_stride)
                 .enumerate()
                 .for_each(|(oy, row)| {
-                    composite_rows_bilevel_one(ctx, oy as u32, fx_step, fy_step, row);
+                    composite_rows_bilevel_one(ctx, oy as u32, &columns, row);
                 });
         }
         #[cfg(not(feature = "parallel"))]
@@ -569,7 +570,7 @@ pub(super) fn composite_into(
             .chunks_exact_mut(row_stride)
             .enumerate()
         {
-            composite_rows_bilevel_one(ctx, oy as u32, fx_step, fy_step, row);
+            composite_rows_bilevel_one(ctx, oy as u32, &columns, row);
         }
         return Ok(());
     }
@@ -679,8 +680,9 @@ where
     // Bilevel fast path: JB2-only page (no IW44 bg, no FG44, no palette).
     if ctx.bg.is_none() && ctx.fg44.is_none() && ctx.fg_palette.is_none() {
         let mut row_buf = vec![0u8; row_stride];
+        let columns = bilevel_columns(ctx);
         for oy in 0..ctx.out_h {
-            composite_rows_bilevel_one(ctx, oy, fx_step, fy_step, &mut row_buf);
+            composite_rows_bilevel_one(ctx, oy, &columns, &mut row_buf);
             sink(oy as usize, &row_buf);
         }
         return Ok(());
@@ -729,11 +731,27 @@ where
 
 /// Write one bilevel row into `row_buf`.
 #[inline]
+fn source_edge(index: u32, source: u32, output: u32) -> u32 {
+    (u64::from(index) * u64::from(source) * u64::from(FRAC) / u64::from(output.max(1))) as u32
+}
+
+pub(super) fn bilevel_columns(ctx: &CompositeContext<'_>) -> Vec<(u32, u32)> {
+    if ctx.page_w == ctx.opts.width && ctx.page_h == ctx.opts.height {
+        return Vec::new();
+    }
+    (ctx.offset_x..ctx.offset_x + ctx.out_w)
+        .map(|x| {
+            let start = source_edge(x, ctx.page_w, ctx.opts.width);
+            let end = source_edge(x + 1, ctx.page_w, ctx.opts.width);
+            (start, end - start)
+        })
+        .collect()
+}
+
 pub(super) fn composite_rows_bilevel_one(
     ctx: &CompositeContext<'_>,
     oy: u32,
-    fx_step: u32,
-    fy_step: u32,
+    columns: &[(u32, u32)],
     row_buf: &mut [u8],
 ) {
     let mask = match ctx.mask {
@@ -750,7 +768,7 @@ pub(super) fn composite_rows_bilevel_one(
     };
 
     // 1:1 scale fast path.
-    if fx_step == FRAC && fy_step == FRAC {
+    if ctx.page_w == ctx.opts.width && ctx.page_h == ctx.opts.height {
         let stride = mask.row_stride();
         // Same shape as the column clamp below: `mask.data` holds `mask.height`
         // rows, not `page_h` rows. An INFO chunk that declares a page taller
@@ -843,8 +861,10 @@ pub(super) fn composite_rows_bilevel_one(
         return;
     }
 
-    let downscale = fx_step > FRAC || fy_step > FRAC;
-    let fy = (oy + ctx.offset_y) * fy_step;
+    let downscale = ctx.page_w > ctx.opts.width || ctx.page_h > ctx.opts.height;
+    let output_y = oy + ctx.offset_y;
+    let fy = source_edge(output_y, ctx.page_h, ctx.opts.height);
+    let fy_step = source_edge(output_y + 1, ctx.page_h, ctx.opts.height) - fy;
     let py = (fy >> FRACBITS).min(ctx.page_h.saturating_sub(1));
 
     // I3-downscale: all-white band fast path for the anti-aliased path. The
@@ -866,7 +886,7 @@ pub(super) fn composite_rows_bilevel_one(
     }
 
     for (ox, pixel) in row_buf.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-        let fx = (ox as u32 + ctx.offset_x) * fx_step;
+        let (fx, fx_step) = columns[ox];
         let px = (fx >> FRACBITS).min(ctx.page_w.saturating_sub(1));
 
         // ch = 0 → black (foreground), 255 → white (background).

@@ -1005,6 +1005,13 @@ impl<'a> Page<'a> {
             .map_err(Error::Render)
     }
 
+    /// Whether the page consists of a monochrome mask with no color layers.
+    pub fn is_bilevel(&self) -> bool {
+        self.page.find_chunk(b"Sjbz").is_some()
+            && [b"BG44", b"BGjp", b"BG2k", b"FG44", b"FGbz", b"FGjp", b"FG2k"]
+                .iter().all(|chunk| self.page.find_chunk(*chunk).is_none())
+    }
+
     /// Number of BG44 refinement chunks on this page (0 for bilevel pages).
     pub fn bg44_chunk_count(&self) -> usize {
         self.page.bg44_chunks().len()
